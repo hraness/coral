@@ -125,7 +125,8 @@ export interface ReadStore {
   /**
    * The store was read as a fixed file, without its write-ahead log, because the log's files are
    * missing and this program may not create them. Everything committed before the last writer
-   * closed is there.
+   * closed is there. Bind parameters by position on this connection, or with their `$` prefix:
+   * it is not opened in Bun's strict mode.
    */
   fixed: boolean;
 }
@@ -137,8 +138,8 @@ export interface ReadStore {
 export function openStoreToRead(path: string, options: { migrations: Migration[] }): ReadStore {
   refuseSymlinks(path);
   if (!existsSync(path)) throw new StoreMissingError(path);
-  const open = (name: string): { db: Database; current: number } => {
-    const db = new Database(name, { readonly: true, strict: true });
+  const open = (name: string, flags?: number): { db: Database; current: number } => {
+    const db = flags === undefined ? new Database(name, { readonly: true, strict: true }) : new Database(name, flags);
     try {
       db.exec("PRAGMA busy_timeout = 10000");
       db.exec("PRAGMA foreign_keys = ON");
@@ -157,7 +158,10 @@ export function openStoreToRead(path: string, options: { migrations: Migration[]
     // be created here, SQLite says it cannot open the store. Nothing is waiting in a log that
     // does not exist, so the main file alone is the whole store.
     if (error instanceof StoreTooNewError || !isAccessError(error) || (statSync(`${path}-wal`, { throwIfNoEntry: false })?.size ?? 0) > 0) throw error;
-    const { db, current } = open(`file:${path.replace(/[%?#]/g, (c) => `%${c.charCodeAt(0).toString(16)}`)}?immutable=1`);
+    // The address form needs SQLITE_OPEN_URI: Apple's SQLite reads `file:` names without it and
+    // Bun's own, on Linux, takes one for a file's literal name. Bun accepts flags or its options,
+    // not both, so this connection binds parameters the default way, not the strict one.
+    const { db, current } = open(`file:${path.replace(/[%?#]/g, (c) => `%${c.charCodeAt(0).toString(16)}`)}?immutable=1`, constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI);
     return { db, version: current, fixed: true };
   }
 }
