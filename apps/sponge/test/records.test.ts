@@ -500,7 +500,8 @@ describe("an ask to show a post or close its tab", () => {
   test("handed in, is recorded once with the OH session that asked", () => {
     const { store, folder, folders } = fresh();
     const thread = link(store);
-    const open = { ...envelope(), kind: "open", thread, ohSession: "oh-3" } as SpongeRecord;
+    // Taken in by when each was made: the close a minute after the open.
+    const open = { ...envelope(new Date(Date.now() - 60_000)), kind: "open", thread, ohSession: "oh-3" } as SpongeRecord;
     hand(folder, open);
     hand(folder, { ...envelope(), kind: "close", thread });
     expect(takeIn(store, folders)).toEqual({ taken: 2, refused: 0, left: 0 });
