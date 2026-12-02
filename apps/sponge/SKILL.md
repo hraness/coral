@@ -104,7 +104,7 @@ oh-sponge note --global "host-run queues heavy checks; run broad suites through 
 
 A good note is a fact the next session would otherwise spend time finding: a decision and its reason, a trap, where something lives, a command that works. Write one to three sentences that make sense without this conversation; the first line is its title. A note belongs to the repository you are in; `--global` is for facts about the Mac. For a fact that changes, such as which release a fix ships in, name the note with `--as NAME`: a later note to the same name takes its place.
 
-Don't note what the repository already says (its README, agent instructions or history), what you are doing right now, or anything private or secret. The person sees every note in Sponge and can delete it. Notes leave after 90 days unless the person pins one.
+Keep durable instructions and decisions in the repository’s guide, issue or decision record, and leave a short repository-scoped note linking to that source when a later session needs the pointer. Keep current progress, private information and secrets out of notes. The person sees every note in Sponge and can delete it. Notes leave after 90 days unless the person pins one.
 
 ## Pick up another session's work
 
