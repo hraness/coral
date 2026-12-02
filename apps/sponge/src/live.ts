@@ -250,7 +250,7 @@ export class Live {
   private tendBeside(): void {
     if (this.tending || this.stopped || !this.store.tendDue()) return;
     this.tending = this.store
-      .tendGently(() => this.stopped)
+      .tendGently({ stopped: () => this.stopped })
       .then(
         (pruned) => {
           this.options.onTended?.(pruned);

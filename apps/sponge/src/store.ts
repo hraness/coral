@@ -453,16 +453,28 @@ const PRUNE_SEEDS = 256;
 /** The pages of the search index one step of a prune's merge writes (FTS5 'merge'): about 2 MB. */
 const MERGE_STEP = 500;
 /**
- * How a prune, or upkeep, paces its steps. Once it has held the store this long since it last
- * rested (four steps or so), it rests at least 100 ms, the longest SQLite's busy handler sleeps
- * between tries, so a program waiting to write gets its turn within about a quarter of a second;
- * after a longer hold, as long as it held, up to a second.
+ * How a prune, or upkeep, paces its steps. Once it has worked this long since it last rested (about
+ * eight steps, or fewer when one copies the log into the store), it rests PRUNE_REST_MS, the longest
+ * SQLite's busy handler sleeps between tries, so a program waiting to write gets its turn within
+ * about a third of a second. While the log is copied the store isn't held either. Resting as long as
+ * it had worked, a prune of 150,000 made-up sightings took twice as long, and posts sent during it
+ * got in no sooner (35 ms).
  */
-const PRUNE_HOLD_MS = 100;
+const PRUNE_HOLD_MS = 250;
+const PRUNE_REST_MS = 100;
 
 function pruneRest(heldMs: number): number {
-  return heldMs < PRUNE_HOLD_MS ? 0 : Math.min(1000, Math.max(100, heldMs));
+  return heldMs < PRUNE_HOLD_MS ? 0 : PRUNE_REST_MS;
 }
+/**
+ * The pages of log (4 KB each) a whole prune or whole upkeep lets build up before SQLite copies
+ * them into the store, which it otherwise does after any commit that leaves 1000
+ * (wal_autocheckpoint). A step writes a few thousand, and Apple's SQLite, which Bun uses on macOS,
+ * ends every copy with a flush of the drive's whole cache (checkpoint_fullfsync): 50 to 700 ms each
+ * on a busy Mac. Copying after every step, a prune of 150,000 made-up sightings spent 52 of its 60 s
+ * there; copying at 16,000 pages, about every fifth step, it took 15 s and the log grew to 78 MB.
+ */
+const LONG_WORK_LOG_PAGES = 16_000;
 /** The most one step of upkeep (`LinksStore.upkeep`) takes of each kind; STEP_MS mostly ends it first. */
 const UPKEEP_STEP = { tiers: 2000, links: 500, state: 500, threads: 500, search: 2000 } as const;
 
@@ -519,6 +531,8 @@ export class LinksStore {
   readonly clock: Clock;
   readonly retention: Retention;
   private readonly stepMs: number;
+  /** Whole prunes and upkeep under way on this connection (`longWork`), and the log size it copied at before them. */
+  private readonly longWorks = { running: 0, pages: 1000 };
   readonly now: () => Date;
   /** Opened to read only (StoreOptions.readOnly). */
   readonly readOnly: boolean;
@@ -655,23 +669,14 @@ export class LinksStore {
   }
 
   /**
-   * The same prune for a program with other work to do, such as the helper behind the panel: it
-   * rests between steps without holding up anything else. Returns null, leaving the rest of the
-   * prune to the next one, when `stopped` says so between steps.
+   * The same prune resting with `Bun.sleep`, so a program goes on with its other work between steps,
+   * as the helper behind the panel does, and the rests last as long as asked: in a program macOS
+   * runs in the background, as it runs agents' commands, `Bun.sleepSync` slept 245 ms when asked for
+   * 100. Returns null, leaving the rest of the prune to the next one, when `stopped` says so between
+   * steps or once `budgetMs` has passed.
    */
-  pruneGently(options: { now?: Date; stopped?: () => boolean } = {}): Promise<PruneResult | null> {
-    return this.driveGently(this.pruneSteps(options.now ?? this.now(), false), options.stopped);
-  }
-
-  /**
-   * Prune if the last prune was more than an hour ago, and otherwise take any upkeep that is
-   * waiting. Indexing calls this after every pass. Given `budgetMs`, it stops once that has passed
-   * and leaves the rest for next time.
-   */
-  maybePrune(options: { budgetMs?: number } = {}): PruneResult | null {
-    if (this.pruneDue()) return this.drive(this.pruneSteps(this.now(), false), options);
-    this.drive(this.upkeepSteps(), options);
-    return null;
+  pruneGently(options: { now?: Date; stopped?: () => boolean; budgetMs?: number } = {}): Promise<PruneResult | null> {
+    return this.driveGently(this.pruneSteps(options.now ?? this.now(), false), options);
   }
 
   /** Whether `tendGently` has anything to do. */
@@ -680,12 +685,14 @@ export class LinksStore {
   }
 
   /**
-   * `maybePrune` for a program with other work to do (`pruneGently`): upkeep that is waiting, then a
-   * prune if one is due. Gives the prune's counts when one ran to its end.
+   * Upkeep that is waiting, then a prune if the last was more than an hour ago, as `pruneGently`
+   * goes: the helper calls this beside its rounds, and indexing after every pass. Gives the prune's
+   * counts when one ran to its end. Given `budgetMs`, it stops once that has passed and leaves the
+   * rest for next time.
    */
-  async tendGently(stopped?: () => boolean): Promise<PruneResult | null> {
-    if (this.pruneDue()) return this.pruneGently({ now: this.now(), stopped });
-    await this.driveGently(this.upkeepSteps(), stopped);
+  async tendGently(options: { stopped?: () => boolean; budgetMs?: number } = {}): Promise<PruneResult | null> {
+    if (this.pruneDue()) return this.pruneGently({ ...options, now: this.now() });
+    await this.driveGently(this.upkeepSteps(), options);
     return null;
   }
 
@@ -697,45 +704,89 @@ export class LinksStore {
 
   /**
    * Take steps, each its own transaction, until they end, resting between them as `pruneRest` says
-   * unless `rest` is false. Once `budgetMs` has passed it stops, leaving the rest (null).
+   * unless `rest` is false. Once `budgetMs` has passed it stops, leaving the rest (null). Work taken
+   * to its end lets the log grow while it runs (`longWork`). The rests are `Bun.sleepSync`, which can
+   * last twice as long as asked (`pruneGently`), so programs take whole prunes through `driveGently`.
    */
   private drive<T>(steps: Generator<void, T, void>, options: { budgetMs?: number; rest?: boolean } = {}): T | null {
     const started = performance.now();
+    const end = options.budgetMs === undefined ? this.longWork() : undefined;
     let held = 0;
-    for (;;) {
-      const t = performance.now();
-      const step = steps.next();
-      if (step.done) return step.value;
-      held += performance.now() - t;
-      if (performance.now() - started >= (options.budgetMs ?? Infinity)) {
-        steps.return(undefined as never);
-        return null;
+    try {
+      for (;;) {
+        const t = performance.now();
+        const step = steps.next();
+        if (step.done) return step.value;
+        held += performance.now() - t;
+        if (performance.now() - started >= (options.budgetMs ?? Infinity)) {
+          steps.return(undefined as never);
+          return null;
+        }
+        const rest = options.rest === false ? 0 : pruneRest(held);
+        if (rest) {
+          Bun.sleepSync(rest);
+          held = 0;
+        }
       }
-      const rest = options.rest === false ? 0 : pruneRest(held);
-      if (rest) {
-        Bun.sleepSync(rest);
-        held = 0;
-      }
+    } finally {
+      end?.();
     }
   }
 
-  /** `drive` for a program with other work to do. It stops between steps when `stopped` says so (null). */
-  private async driveGently<T>(steps: Generator<void, T, void>, stopped?: () => boolean): Promise<T | null> {
+  /**
+   * `drive` for a program with other work to do, resting with `Bun.sleep`. It stops between steps
+   * when `stopped` says so, or once `budgetMs` has passed (null).
+   */
+  private async driveGently<T>(steps: Generator<void, T, void>, options: { stopped?: () => boolean; budgetMs?: number } = {}): Promise<T | null> {
+    const started = performance.now();
+    const end = options.budgetMs === undefined ? this.longWork() : undefined;
     let held = 0;
-    for (;;) {
-      const t = performance.now();
-      const step = steps.next();
-      if (step.done) return step.value;
-      held += performance.now() - t;
-      const rest = pruneRest(held);
-      if (rest) held = 0;
-      // Without a rest too, so the program answers what came in meanwhile.
-      await Bun.sleep(rest);
-      if (stopped?.()) {
-        steps.return(undefined as never);
-        return null;
+    try {
+      for (;;) {
+        const t = performance.now();
+        const step = steps.next();
+        if (step.done) return step.value;
+        held += performance.now() - t;
+        if (performance.now() - started >= (options.budgetMs ?? Infinity)) {
+          steps.return(undefined as never);
+          return null;
+        }
+        const rest = pruneRest(held);
+        if (rest) held = 0;
+        // Without a rest too, so the program answers what came in meanwhile.
+        await Bun.sleep(rest);
+        if (options.stopped?.()) {
+          steps.return(undefined as never);
+          return null;
+        }
       }
+    } finally {
+      end?.();
     }
+  }
+
+  /**
+   * Let the log grow to LONG_WORK_LOG_PAGES while stepped work runs to its end, and copy it into the
+   * store once the last such work on this connection ends or stops. Returns what ends it.
+   */
+  private longWork(): () => void {
+    if (this.readOnly) return () => {};
+    if (this.longWorks.running++ === 0) {
+      this.longWorks.pages = (this.db.query("PRAGMA wal_autocheckpoint").get() as { wal_autocheckpoint: number }).wal_autocheckpoint;
+      this.db.exec(`PRAGMA wal_autocheckpoint = ${LONG_WORK_LOG_PAGES}`);
+    }
+    let ended = false;
+    return () => {
+      if (ended) return;
+      ended = true;
+      if (--this.longWorks.running > 0) return;
+      try {
+        this.db.exec(`PRAGMA wal_autocheckpoint = ${this.longWorks.pages}`);
+        this.db.exec("PRAGMA wal_checkpoint(PASSIVE)");
+      } catch {
+        // Closed meanwhile: SQLite copies the log when the store is next written or closed.
+      }
+    };
   }
 
   // ---- upkeep ----

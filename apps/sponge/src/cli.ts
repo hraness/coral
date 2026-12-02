@@ -558,7 +558,8 @@ async function run(access: Access, command: string, rest: string[], values: Valu
       return 0;
     }
     case "prune": {
-      const r = writing().prune({ dryRun: flag("dry-run") });
+      const store = writing();
+      const r = flag("dry-run") ? store.prune({ dryRun: true }) : (await store.pruneGently())!;
       if (flag("json")) console.log(JSON.stringify(r));
       else if (r.waitedFor)
         console.log("Nothing pruned yet: Sponge is still bringing the store up to date for settings another program read. It prunes once that is done.");

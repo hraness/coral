@@ -192,6 +192,38 @@ describe("pruning", () => {
     once.close();
     stopped.close();
   }, 30_000);
+
+  test("a whole prune lets the log grow while it runs and copies it into the store at the end, stopped or not", async () => {
+    const store = bulkStore("log");
+    const pages = () => (store.db.query("PRAGMA wal_autocheckpoint").get() as { wal_autocheckpoint: number }).wal_autocheckpoint;
+    // [busy, pages in the log, pages of it copied into the store]. NOOP only reports; an SQLite that
+    // doesn't know it copies instead, and what is checked below holds either way.
+    const log = () => Object.values(store.db.query("PRAGMA wal_checkpoint(NOOP)").get() as object);
+    expect(pages()).toBe(1000);
+    // A slice, as indexing takes, leaves SQLite's own copying alone.
+    const during: number[] = [];
+    expect(await store.tendGently({ budgetMs: 0 })).toBeNull();
+    expect(pages()).toBe(1000);
+    expect(await store.pruneGently({ now: later(31), stopped: () => (during.push(pages()), true) })).toBeNull();
+    expect(during).toEqual([16_000]);
+    expect(pages()).toBe(1000);
+    const [, logged, copied] = log();
+    expect(logged).toBe(copied);
+    // Two at once on one connection: it stays grown until the last ends.
+    let first: Promise<unknown> | null = null;
+    await store.pruneGently({
+      now: later(31),
+      stopped: () => {
+        first ??= store.tendGently();
+        during.push(pages());
+        return false;
+      },
+    });
+    expect(during.at(-1)).toBe(16_000);
+    await first;
+    expect(pages()).toBe(1000);
+    store.close();
+  }, 30_000);
 });
 
 describe("rebuilding, reading again and merging keep the same rows", () => {
@@ -300,7 +332,7 @@ describe("upkeep after new rules, settings or SQLite goes in steps", () => {
   const meta = (store: LinksStore, name: string) => (store.db.query("SELECT value FROM meta WHERE name = ?").get(name) as { value: string } | null)?.value;
   const progress = (store: LinksStore) => JSON.parse(meta(store, "derive") ?? "null");
 
-  test("each program that opens the store takes a step, the next goes on from there, and the end is what a fresh store derives", () => {
+  test("each program that opens the store takes a step, the next goes on from there, and the end is what a fresh store derives", async () => {
     const store = manyStore("store");
     const path = store.db.filename;
     store.close();
@@ -315,7 +347,7 @@ describe("upkeep after new rules, settings or SQLite goes in steps", () => {
       const phase = progress(first).phase;
       if (phases.at(-1) !== phase) phases.push(phase);
       // Not due to prune, so each takes one step of upkeep.
-      (turn % 2 ? first : second).maybePrune({ budgetMs: 0 });
+      await (turn % 2 ? first : second).tendGently({ budgetMs: 0 });
     }
     expect(phases).toEqual(["links", "state", "threads"]);
     expect(second.upkeepDue()).toBe(false);
@@ -342,7 +374,7 @@ describe("upkeep after new rules, settings or SQLite goes in steps", () => {
     for (const s of [store, other, back, control]) s.close();
   }, 30_000);
 
-  test("the search index is built again in steps: what is added meanwhile goes in once, and a prune finishes the index first", () => {
+  test("the search index is built again in steps: what is added meanwhile goes in once, and a prune finishes the index first", async () => {
     const store = manyStore("store");
     const path = store.db.filename;
     store.db.exec("UPDATE meta SET value = '0 sqlite 3.0.0' WHERE name = 'search_index'");
@@ -355,7 +387,7 @@ describe("upkeep after new rules, settings or SQLite goes in steps", () => {
     expect([found(reopened, "write ahead logs"), found(control, "write ahead logs")]).toEqual([0, 5]);
     for (const s of [reopened, control]) s.save({ id: "meanwhile", url: BUN, at: FIXTURE_NOW.toISOString(), by: { kind: "human", app: "claude-code" }, source: "cli" });
     expect([found(reopened, "bun"), found(control, "bun")]).toEqual([1, 1]);
-    reopened.maybePrune({ budgetMs: 0 });
+    await reopened.tendGently({ budgetMs: 0 });
     expect(reopened.upkeepDue()).toBe(true);
     expect(reopened.prune({ now: later(31) })).toEqual(control.prune({ now: later(31) }));
     expect(meta(reopened, "reindex")).toBeUndefined();
