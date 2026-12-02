@@ -392,6 +392,11 @@ export interface StoreOptions {
   filesDir?: string;
   /** For tests: how long opening the store spends on upkeep it finds waiting (100 ms). */
   upkeepAtOpenMs?: number;
+  /**
+   * For tests: how long a step of a prune or of upkeep takes rows before it commits (20 ms).
+   * Infinity makes each step take as many as it would on the fastest machine.
+   */
+  stepMs?: number;
 }
 
 const LATEST = Math.max(...MIGRATIONS.map((m) => m.version));
@@ -428,28 +433,54 @@ export interface PruneResult {
 /** A full prune runs at most this often from indexing; writes never add what is already expired. */
 const PRUNE_EVERY_MS = 36e5;
 /**
- * The most sightings one step of a prune removes, in one transaction. A store left for weeks can
- * have a hundred thousand to remove, which in one transaction held the store for ten seconds and
- * more, long enough for an agent's post to give up.
+ * A step of a prune or of upkeep takes rows until this long has gone, then works out what they
+ * touched and commits: about 25 ms in all. On 160,000 made-up sightings, removing one took about
+ * 75 µs (most of it taking its words out of the search index, and the commit), giving one a tier
+ * 13 µs, deriving a link again 52 µs and putting a row in the search index 14 µs.
  */
-const PRUNE_STEP = 1000;
+const STEP_MS = 20;
+/**
+ * The most sightings of one address a step of a prune removes. A store left for weeks can have a
+ * hundred thousand to remove, which in one transaction held the store for ten seconds and more,
+ * long enough for an agent's post to give up; and one address can have thousands.
+ */
+const PRUNE_STEP = 250;
+/**
+ * How many of the oldest expired sightings a step of a prune reads to choose the addresses it
+ * takes: enough that STEP_MS, not this, ends a step.
+ */
+const PRUNE_SEEDS = 256;
 /** The pages of the search index one step of a prune's merge writes (FTS5 'merge'): about 2 MB. */
 const MERGE_STEP = 500;
 /**
  * How a prune, or upkeep, paces its steps. Once it has held the store this long since it last
- * rested, it rests at least 100 ms, the longest SQLite's busy handler sleeps between tries, so a
- * program waiting to write gets its turn; after a longer hold, as long as it held, up to a second.
+ * rested (four steps or so), it rests at least 100 ms, the longest SQLite's busy handler sleeps
+ * between tries, so a program waiting to write gets its turn within about a quarter of a second;
+ * after a longer hold, as long as it held, up to a second.
  */
-const PRUNE_HOLD_MS = 50;
+const PRUNE_HOLD_MS = 100;
 
 function pruneRest(heldMs: number): number {
   return heldMs < PRUNE_HOLD_MS ? 0 : Math.min(1000, Math.max(100, heldMs));
 }
-/**
- * How much one step of upkeep (`LinksStore.upkeep`) takes in, each step about 25 ms on a busy Mac:
- * on 160,000 made-up sightings a tier took 13 µs, a link 52 µs and a row of the search index 14 µs.
- */
+/** The most one step of upkeep (`LinksStore.upkeep`) takes of each kind; STEP_MS mostly ends it first. */
 const UPKEEP_STEP = { tiers: 2000, links: 500, state: 500, threads: 500, search: 2000 } as const;
+
+/**
+ * Take `items` in order until they run out or `ms` has gone (a step's time, STEP_MS). Returns how
+ * many were taken, and whether that was the last of them: every one taken, and fewer came than a
+ * step asks for.
+ */
+function takeFor<T>(items: T[], limit: number, ms: number, take: (item: T) => void): { taken: number; done: boolean } {
+  const started = performance.now();
+  let taken = 0;
+  for (const item of items) {
+    take(item);
+    taken++;
+    if (performance.now() - started >= ms) break;
+  }
+  return { taken, done: taken === items.length && items.length < limit };
+}
 /**
  * How long a program that opens the store spends on upkeep it finds waiting (one step more at most).
  * A small store's upkeep ends within it; a big store's goes on in the helper beside its rounds, and
@@ -487,6 +518,7 @@ export class LinksStore {
   readonly device: { id: string; name: string };
   readonly clock: Clock;
   readonly retention: Retention;
+  private readonly stepMs: number;
   readonly now: () => Date;
   /** Opened to read only (StoreOptions.readOnly). */
   readonly readOnly: boolean;
@@ -501,6 +533,7 @@ export class LinksStore {
 
   constructor(path: string, readonly owner: Owner, options: StoreOptions = {}) {
     this.retention = { ...DEFAULT_RETENTION, ...options.retention };
+    this.stepMs = options.stepMs ?? STEP_MS;
     this.now = options.now ?? (() => new Date());
     this.readOnly = !!options.readOnly;
     this.rules = rulesVersion(owner);
@@ -785,40 +818,40 @@ export class LinksStore {
         .query("SELECT rowid, url, relation, by_json, secret, tier FROM sightings WHERE rowid > ? ORDER BY rowid LIMIT ?")
         .all(Number(p.after), UPKEEP_STEP.tiers) as { rowid: number; url: string; relation: Relation; by_json: string; secret: number; tier: Tier | null }[];
       const update = this.db.query("UPDATE sightings SET tier = ? WHERE rowid = ?");
-      for (const r of rows) {
+      const { taken, done } = takeFor(rows, UPKEEP_STEP.tiers, this.stepMs, (r) => {
         const t = tier({ url: r.url, relation: r.relation, by: JSON.parse(r.by_json), secret: !!r.secret }, this.owner);
         if (t !== r.tier) update.run(t, r.rowid);
-      }
-      then = rows.length < UPKEEP_STEP.tiers ? next("links", "") : next("tiers", rows.at(-1)!.rowid);
+      });
+      then = done ? next("links", "") : next("tiers", rows[taken - 1]!.rowid);
     } else if (p.phase === "links") {
       const keys = this.db.query("SELECT DISTINCT key FROM sightings WHERE key > ? ORDER BY key LIMIT ?").all(String(p.after), UPKEEP_STEP.links) as { key: string }[];
       const drop = this.db.query("DELETE FROM links WHERE key = ?");
-      for (const { key } of keys) {
+      const { taken, done } = takeFor(keys, UPKEEP_STEP.links, this.stepMs, ({ key }) => {
         drop.run(key);
         this.recompute(key);
-      }
-      if (keys.length < UPKEEP_STEP.links) {
+      });
+      if (done) {
         this.db.exec("DELETE FROM links WHERE NOT EXISTS (SELECT 1 FROM sightings s WHERE s.key = links.key)");
         then = next("state", "");
-      } else then = next("links", keys.at(-1)!.key);
+      } else then = next("links", keys[taken - 1]!.key);
     } else if (p.phase === "state") {
       const keys = this.db.query("SELECT DISTINCT key FROM marks WHERE key > ? ORDER BY key LIMIT ?").all(String(p.after), UPKEEP_STEP.state) as { key: string }[];
       const drop = this.db.query("DELETE FROM link_state WHERE key = ?");
-      for (const { key } of keys) {
+      const { taken, done } = takeFor(keys, UPKEEP_STEP.state, this.stepMs, ({ key }) => {
         if (isPostKey(key)) drop.run(key);
         else this.recomputeState(key);
-      }
-      if (keys.length < UPKEEP_STEP.state) {
+      });
+      if (done) {
         this.db.exec("DELETE FROM link_state WHERE NOT EXISTS (SELECT 1 FROM marks m WHERE m.key = link_state.key)");
         then = next("threads", "");
-      } else then = next("state", keys.at(-1)!.key);
+      } else then = next("state", keys[taken - 1]!.key);
     } else {
       const threads = this.db.query("SELECT DISTINCT thread FROM posts WHERE thread > ? ORDER BY thread LIMIT ?").all(String(p.after), UPKEEP_STEP.threads) as { thread: string }[];
-      for (const { thread } of threads) this.posts.recomputeThread(thread);
-      if (threads.length < UPKEEP_STEP.threads) {
+      const { taken, done } = takeFor(threads, UPKEEP_STEP.threads, this.stepMs, ({ thread }) => this.posts.recomputeThread(thread));
+      if (done) {
         this.db.exec("DELETE FROM threads WHERE NOT EXISTS (SELECT 1 FROM posts p WHERE p.thread = threads.thread)");
         then = null;
-      } else then = next("threads", threads.at(-1)!.thread);
+      } else then = next("threads", threads[taken - 1]!.thread);
     }
     if (then) this.setMeta("derive", JSON.stringify(then));
     else {
@@ -843,11 +876,11 @@ export class LinksStore {
       .query("SELECT rowid, url, label, note, context FROM sightings WHERE rowid > ? AND rowid <= ? ORDER BY rowid LIMIT ?")
       .all(p.after, p.until, UPKEEP_STEP.search) as { rowid: number; url: string; label: string | null; note: string | null; context: string | null }[];
     const add = this.db.query("INSERT INTO sightings_fts (rowid, title, address, context) VALUES (?, ?, ?, ?)");
-    for (const r of rows) add.run(r.rowid, ...searchText(r));
-    if (rows.length < UPKEEP_STEP.search) {
+    const { taken, done } = takeFor(rows, UPKEEP_STEP.search, this.stepMs, (r) => add.run(r.rowid, ...searchText(r)));
+    if (done) {
       this.db.query("DELETE FROM meta WHERE name = 'reindex'").run();
       this.setMeta("search_index", this.searchVersion);
-    } else this.setMeta("reindex", JSON.stringify({ ...p, after: rows.at(-1)!.rowid } satisfies ReindexProgress));
+    } else this.setMeta("reindex", JSON.stringify({ ...p, after: rows[taken - 1]!.rowid } satisfies ReindexProgress));
     return true;
   }
 
@@ -857,7 +890,7 @@ export class LinksStore {
       rowid: number; url: string; relation: Relation; by_json: string; secret: number;
     }[];
     const update = this.db.query("UPDATE sightings SET tier = ? WHERE rowid = ?");
-    for (const r of rows) update.run(tier({ url: r.url, relation: r.relation, by: JSON.parse(r.by_json), secret: !!r.secret }, this.owner), r.rowid);
+    takeFor(rows, UPKEEP_STEP.tiers, this.stepMs, (r) => update.run(tier({ url: r.url, relation: r.relation, by: JSON.parse(r.by_json), secret: !!r.secret }, this.owner), r.rowid));
     return rows.length > 0;
   }
 
@@ -894,36 +927,44 @@ export class LinksStore {
     if (!dryRun) yield* this.upkeepSteps();
     if (!this.readyToPrune()) return { sightings: 0, links: 0, searches: 0, posts: 0, postFiles: 0, postBytes: 0, uses: 0, waitedFor: "upkeep" };
     const r = this.retention;
-    const expired = "(tier = 'work' AND at < ?) OR (tier = 'research' AND at < ?)";
-    const cutoffs = [cutoff(now, r.workDays), cutoff(now, r.researchDays)] as const;
+    const work = cutoff(now, r.workDays);
+    const research = cutoff(now, r.researchDays);
+    const latest = work > research ? work : research;
     if (dryRun) this.db.exec("BEGIN IMMEDIATE");
     const step = <T>(fn: () => T): T => (dryRun ? fn() : write(this.db, fn));
     try {
-      // By address, so a link's sightings mostly go in one step and it is worked out once.
-      const ids = (this.db.query(`SELECT rowid AS id FROM sightings WHERE ${expired} ORDER BY key, rowid`).all(...cutoffs) as { id: number }[]).map((row) => row.id);
-      const find = this.db.query(`SELECT rowid, key, url, label, note, context FROM sightings WHERE rowid = ? AND (${expired})`);
+      // A step reads the oldest expired sightings from the tiers' index and takes their addresses,
+      // each with its expired sightings, so a link is worked out again once and not once a step.
+      // What a step removed is gone from the next one's read: there is no list to make first, and a
+      // prune stopped part way leaves nothing to keep track of.
+      const oldest = this.db.query(`SELECT key FROM sightings WHERE tier = ? AND at < ? ORDER BY at, rowid LIMIT ${PRUNE_SEEDS}`);
+      const expiredOf = this.db.query(
+        `SELECT rowid, url, label, note, context FROM sightings
+         WHERE key = ? AND at < ? AND ((tier = 'work' AND at < ?) OR (tier = 'research' AND at < ?)) ORDER BY at LIMIT ${PRUNE_STEP}`,
+      );
       const dropSighting = this.db.query("DELETE FROM sightings WHERE rowid = ?");
       const dropSightingText = this.db.query("INSERT INTO sightings_fts (sightings_fts, rowid, title, address, context) VALUES ('delete', ?, ?, ?, ?)");
       const hasLink = this.db.query("SELECT 1 FROM links WHERE key = ?");
       let sightings = 0;
       let links = 0;
-      for (let at = 0; at < ids.length; at += PRUNE_STEP) {
-        if (at > 0 && !dryRun) yield;
-        step(() => {
-          const keys = new Set<string>();
-          for (const id of ids.slice(at, at + PRUNE_STEP)) {
-            const g = find.get(id, ...cutoffs) as { rowid: number; key: string; url: string; label: string | null; note: string | null; context: string | null } | null;
-            if (!g) continue;
-            dropSighting.run(g.rowid);
-            dropSightingText.run(g.rowid, ...searchText(g));
-            keys.add(g.key);
-            sightings++;
-          }
-          for (const key of keys) {
+      for (let first = true, done = false; !done; first = false) {
+        if (!first && !dryRun) yield;
+        done = step(() => {
+          let seeds = oldest.all("work", work) as { key: string }[];
+          if (!seeds.length) seeds = oldest.all("research", research) as { key: string }[];
+          if (!seeds.length) return true;
+          takeFor([...new Set(seeds.map((g) => g.key))], Infinity, this.stepMs, (key) => {
+            const rows = expiredOf.all(key, latest, work, research) as { rowid: number; url: string; label: string | null; note: string | null; context: string | null }[];
+            for (const g of rows) {
+              dropSighting.run(g.rowid);
+              dropSightingText.run(g.rowid, ...searchText(g));
+            }
+            sightings += rows.length;
             const had = hasLink.get(key) !== null;
             this.recompute(key);
             if (had && hasLink.get(key) === null) links++;
-          }
+          });
+          return false;
         });
       }
       // The search index keeps a deleted row's words until a merge reaches its oldest segment.

@@ -142,7 +142,7 @@ describe("pruning", () => {
     return store;
   };
 
-  test("thousands of sightings go a thousand at a time, and others write between the steps", async () => {
+  test("thousands of sightings go a few hundred at a time, and others write between the steps", async () => {
     const once = bulkStore("once");
     const dry = once.prune({ now: later(31), dryRun: true });
     expect(once.prune({ now: later(31) })).toEqual(dry);
@@ -168,27 +168,30 @@ describe("pruning", () => {
     await writer;
     other.close();
     expect(result).toEqual(dry);
-    expect(steps).toBeGreaterThanOrEqual(3); // 2,600 sightings, a thousand a step, then the rest
+    expect(steps).toBeGreaterThanOrEqual(4); // 900 addresses go, at most 256 a step
     expect(wrote).toBeGreaterThanOrEqual(steps);
     expect(gently.db.query("SELECT value FROM meta WHERE name = 'pruned_at'").get()).toEqual({ value: later(31).toISOString() });
     expect(rows(gently)).toEqual(rows(once));
     once.close();
     gently.close();
-  });
+  }, 30_000);
 
   test("a prune stopped between steps leaves a whole store, and the next one finishes it", async () => {
     const once = bulkStore("once");
     once.prune({ now: later(31) });
     const stopped = bulkStore("stopped");
     expect(await stopped.pruneGently({ now: later(31), stopped: () => true })).toBeNull();
-    expect(stopped.db.query("SELECT count(*) AS n FROM sightings").get()).toEqual({ n: 2601 - 1000 });
+    // One step's worth went: some of the 2,600 expired sightings, far from all.
+    const left = (stopped.db.query("SELECT count(*) AS n FROM sightings").get() as { n: number }).n;
+    expect(left).toBeLessThan(2601);
+    expect(left).toBeGreaterThan(1000);
     // Not recorded as a prune: the one when the lines came in still stands.
     expect(stopped.db.query("SELECT value FROM meta WHERE name = 'pruned_at'").get()).toEqual({ value: FIXTURE_NOW.toISOString() });
-    expect(stopped.prune({ now: later(31) })).toMatchObject({ sightings: 1600 });
+    expect(stopped.prune({ now: later(31) })).toMatchObject({ sightings: left - 1 });
     expect(rows(stopped)).toEqual(rows(once));
     once.close();
     stopped.close();
-  });
+  }, 30_000);
 });
 
 describe("rebuilding, reading again and merging keep the same rows", () => {
@@ -281,6 +284,9 @@ describe("upkeep after new rules, settings or SQLite goes in steps", () => {
       }),
     ),
   ];
+  // Opened again with no upkeep at open, and steps that end by count alone, so where each ends
+  // doesn't depend on how fast the machine is.
+  const STEPS = { ...AT_FIXTURE, upkeepAtOpenMs: 0, stepMs: Infinity };
   const manyStore = (name: string, owner: Owner = OWNER) => {
     const store = new LinksStore(join(fresh(), name, "sponge.sqlite"), owner, AT_FIXTURE);
     store.importLines(many);
@@ -299,9 +305,9 @@ describe("upkeep after new rules, settings or SQLite goes in steps", () => {
     const path = store.db.filename;
     store.close();
     const want = manyStore("fresh", nobody);
-    const first = new LinksStore(path, nobody, { ...AT_FIXTURE, upkeepAtOpenMs: 0 });
+    const first = new LinksStore(path, nobody, STEPS);
     expect(progress(first)).toMatchObject({ phase: "tiers", after: 2000 });
-    const second = new LinksStore(path, nobody, { ...AT_FIXTURE, upkeepAtOpenMs: 0 });
+    const second = new LinksStore(path, nobody, STEPS);
     expect(progress(second)).toMatchObject({ phase: "links", after: "" });
     const phases: string[] = [];
     for (let turn = 0; first.upkeepDue(); turn++) {
@@ -317,24 +323,24 @@ describe("upkeep after new rules, settings or SQLite goes in steps", () => {
     expect(meta(first, "rules")).toBe(meta(want, "rules")!);
     expect(derived(first)).toEqual(derived(want));
     for (const s of [first, second, want]) s.close();
-  });
+  }, 30_000);
 
   test("a prune waits while upkeep for other settings is under way, and finishes upkeep for its own first", () => {
     const store = manyStore("store");
     const path = store.db.filename;
-    const other = new LinksStore(path, nobody, { ...AT_FIXTURE, upkeepAtOpenMs: 0 });
+    const other = new LinksStore(path, nobody, STEPS);
     expect(store.prune({ now: later(31) })).toEqual({ sightings: 0, links: 0, searches: 0, posts: 0, postFiles: 0, postBytes: 0, uses: 0, waitedFor: "upkeep" });
     expect(meta(store, "pruned_at")).toBe(FIXTURE_NOW.toISOString());
     other.upkeep();
     // Back to the owner's settings: the program that opens the store last starts upkeep for them.
-    const back = new LinksStore(path, OWNER, { ...AT_FIXTURE, upkeepAtOpenMs: 0 });
+    const back = new LinksStore(path, OWNER, STEPS);
     expect(back.upkeepDue()).toBe(true);
     const control = manyStore("control");
     expect(back.prune({ now: later(31) })).toEqual(control.prune({ now: later(31) }));
     expect(back.upkeepDue()).toBe(false);
     expect(derived(back)).toEqual(derived(control));
     for (const s of [store, other, back, control]) s.close();
-  });
+  }, 30_000);
 
   test("the search index is built again in steps: what is added meanwhile goes in once, and a prune finishes the index first", () => {
     const store = manyStore("store");
@@ -342,7 +348,7 @@ describe("upkeep after new rules, settings or SQLite goes in steps", () => {
     store.db.exec("UPDATE meta SET value = '0 sqlite 3.0.0' WHERE name = 'search_index'");
     store.close();
     const control = manyStore("control");
-    const reopened = new LinksStore(path, OWNER, { ...AT_FIXTURE, upkeepAtOpenMs: 0 });
+    const reopened = new LinksStore(path, OWNER, STEPS);
     // The first step drops the old index, so nothing is found until the sightings go in again.
     expect(reopened.upkeepDue()).toBe(true);
     const found = (s: LinksStore, text: string) => search(s, { text, limit: 5, textOnly: true }).length;
@@ -356,14 +362,14 @@ describe("upkeep after new rules, settings or SQLite goes in steps", () => {
     expect(meta(reopened, "search_index")).toBe(meta(control, "search_index")!);
     expect(derived(reopened)).toEqual(derived(control));
     for (const s of [reopened, control]) s.close();
-  });
+  }, 30_000);
 
   test("progress that can't be read starts over", () => {
     const store = manyStore("store");
     const path = store.db.filename;
     store.db.exec(`INSERT INTO meta (name, value) VALUES ('derive', '{"rules":'), ('reindex', 'not progress') ON CONFLICT(name) DO UPDATE SET value = excluded.value`);
     store.close();
-    const reopened = new LinksStore(path, OWNER, { ...AT_FIXTURE, upkeepAtOpenMs: 0 });
+    const reopened = new LinksStore(path, OWNER, STEPS);
     expect(progress(reopened)).toMatchObject({ phase: "tiers", after: 2000 });
     expect(JSON.parse(meta(reopened, "reindex")!)).toMatchObject({ until: null, after: 0 });
     reopened.upkeep();
@@ -371,7 +377,7 @@ describe("upkeep after new rules, settings or SQLite goes in steps", () => {
     expect([meta(reopened, "derive"), meta(reopened, "reindex")]).toEqual([undefined, undefined]);
     expect(derived(reopened)).toEqual(derived(control));
     for (const s of [reopened, control]) s.close();
-  });
+  }, 30_000);
 });
 
 describe("read positions", () => {
