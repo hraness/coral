@@ -24,7 +24,7 @@ import { SERVER_ENTRIES, dataFolder, pageEntry, readApp, serverEntry, type AppIn
 import { importPlace, rootsOf, shortPath } from "./imports.ts";
 import { AppLog, type ProblemSource } from "./log.ts";
 import { decodeEntities, safeMarkdown } from "./markdown.ts";
-import { EXTERNAL, IMPORTS, runtimeModules, type RuntimeModules } from "./modules.ts";
+import { EXTERNAL, IMPORTS, runtimeModules, startModules, type RuntimeModules } from "./modules.ts";
 import type { Level } from "./protocol.ts";
 import { AppRunner } from "./runner.ts";
 import { jsonResponse, messageOf } from "./util.ts";
@@ -226,6 +226,8 @@ export interface Built {
   files: Map<string, { bytes: Uint8Array<ArrayBuffer>; type: string }>;
   styles: string[];
   entry: string;
+  /** The modules under `coral/` the entry needs before it runs. */
+  runtime: string[];
 }
 
 /**
@@ -302,7 +304,11 @@ export async function buildPage(folder: string, entry: string, prefix: string): 
     if (o.kind === "entry-point") main = name;
     else if (o.kind !== "sourcemap" && name.endsWith(".css")) styles.push(name);
   }
-  return { id, files, styles, entry: main };
+  // What the entry imports from the import map. Its own files are inside it, apart from chunks it
+  // loads later, so these are all it waits for.
+  const code = main ? new TextDecoder().decode(files.get(main)!.bytes) : "";
+  const imported = code ? new Bun.Transpiler({ loader: "js" }).scanImports(code).filter((i) => i.kind === "import-statement").map((i) => i.path) : [];
+  return { id, files, styles, entry: main, runtime: startModules(imported) };
 }
 
 type BuildLog = Awaited<ReturnType<typeof Bun.build>>["logs"][number];
@@ -627,7 +633,12 @@ export async function serveApp(folderPath: string, options: ServeAppOptions): Pr
     if (!entry || !built)
       return pageResponse(shell(app, prefix, nonce, app.name, notice(app.name, "This app has no page. Its server answers at api/. Add index.html or ui/main.tsx to give it one."), NOTICE_STYLE), nonce, []);
     const base = `${prefix}/coral/build/${built.id}/`;
-    const head = built.styles.map((s) => `<link rel="stylesheet" href="${base}${s}">`).join("\n");
+    // Every module the page needs is named up front, so they load together. live.js is in the head already.
+    const preload = [`${base}${built.entry}`, ...built.runtime.filter((f) => f !== "live.js").map((f) => `${prefix}/coral/${f}`)];
+    const head = [
+      ...built.styles.map((s) => `<link rel="stylesheet" href="${escapeHtml(base + s)}">`),
+      ...preload.map((href) => `<link rel="modulepreload" href="${escapeHtml(href)}">`),
+    ].join("\n");
     const boot = `<script type="module" nonce="${nonce}">import * as page from "${base}${built.entry}";\nimport { mount } from "${prefix}/coral/mount.js";\nmount(page.default);</script>\n`;
     return pageResponse(shell(app, prefix, nonce, app.name, `<div id="root"></div>`, `${head}\n${boot}`), nonce, []);
   };

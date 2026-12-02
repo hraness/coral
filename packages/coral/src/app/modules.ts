@@ -26,6 +26,34 @@ export const IMPORTS: Readonly<Record<string, string>> = {
 /** What a page's own build leaves to the import map. */
 export const EXTERNAL = Object.keys(IMPORTS);
 
+/**
+ * What each module under `coral/` imports in turn. A page's head names every module it needs, so
+ * the browser asks for them together instead of finding each one only after the one before it.
+ */
+export const NEEDS: Readonly<Record<string, readonly string[]>> = {
+  "react.js": [],
+  "jsx-runtime.js": [],
+  "react-dom.js": ["react.js"],
+  "react-dom-client.js": ["react.js", "react-dom.js"],
+  "ui.js": ["react.js", "jsx-runtime.js"],
+  "live.js": [],
+  "page.js": ["react.js", "live.js"],
+  "mount.js": ["react.js", "react-dom-client.js", "live.js"],
+};
+
+/** The modules under `coral/` a built page loads before it runs: mount.js, those its code imports, and what they import. */
+export function startModules(imported: Iterable<string>): string[] {
+  const out = new Set<string>();
+  const add = (file: string) => {
+    if (out.has(file)) return;
+    out.add(file);
+    for (const next of NEEDS[file] ?? []) add(next);
+  };
+  add("mount.js");
+  for (const name of imported) if (Object.hasOwn(IMPORTS, name)) add(IMPORTS[name]!);
+  return [...out];
+}
+
 const here = createRequire(import.meta.url);
 const VIRTUAL = "/coral-runtime/";
 

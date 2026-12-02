@@ -247,7 +247,7 @@ The contract and the runtime are in this repository, with [examples/checklist](.
 | `brief` | under 100 ms on a 60 MB store | a test |
 | For you | under 100 ms on a 160 MB store (27 ms) | a test |
 | the store | rows under 60 MB, files under 500 MB | `report` |
-| an app's tab opens | its page shows within 300 ms (200 ms) | the walk on the release build |
+| an app's tab opens | its page shows within 300 ms (its data arrives 55 ms into a cold load, 8 to 14 ms warm) | the browser's own timings, on the release build |
 | `oh-sponge app call` | under 200 ms (95 to 148 ms) | measured on the release build |
 | an app is open | under 150 MB at its peak (90 to 94 MB over 200 writes in a row), under 80 MB once settled (46 MB), and no timers of its own between calls | measured on the example, on the release build |
 

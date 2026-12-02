@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AppError, callApp, checkApp, dataFolder, readApp, readLog, serveApp, unknownFields, type Caller, type ServeAppOptions, type ServedApp } from "../src/app/index.ts";
 import { AppLog } from "../src/app/log.ts";
+import { IMPORTS, NEEDS, runtimeModules } from "../src/app/modules.ts";
 
 const root = mkdtempSync(join(tmpdir(), "coral-app-test-"));
 const appsRoot = join(root, "apps");
@@ -294,6 +295,31 @@ describe("a page in React", () => {
     expect(html).toMatch(/<link rel="stylesheet" href="[^"]+coral\/build\/[0-9a-f]+\/[^"]+\.css">/);
     for (const name of ["react.js", "react-dom-client.js", "jsx-runtime.js", "page.js", "ui.js", "live.js", "mount.js", "tokens.css"])
       expect([name, (await fetch(`${s.url}coral/${name}`)).status]).toEqual([name, 200]);
+  });
+
+  test("names every module it needs in its head, after the import map", async () => {
+    const s = await serve(folder);
+    const html = await (await fetch(s.url)).text();
+    const preloads = [...html.matchAll(/<link rel="modulepreload" href="([^"]+)">/g)].map((m) => m[1]!);
+    const names = preloads.map((href) => href.split("/").pop());
+    // The page uses React, JSX and React DOM through mount.js. It never imports the UI kit, and
+    // live.js has its own script tag already.
+    for (const name of ["main.js", "mount.js", "react.js", "jsx-runtime.js", "react-dom.js", "react-dom-client.js"]) expect(names).toContain(name);
+    expect(names).not.toContain("ui.js");
+    expect(names).not.toContain("live.js");
+    expect(new Set(names).size).toBe(names.length);
+    expect(html.indexOf("modulepreload")).toBeGreaterThan(html.indexOf("importmap"));
+    for (const href of preloads) expect([href, (await fetch(new URL(href, s.url))).status]).toEqual([href, 200]);
+  });
+
+  test("the table of what each runtime module imports matches the modules", async () => {
+    const modules = await runtimeModules();
+    const scanner = new Bun.Transpiler({ loader: "js" });
+    for (const [file, needs] of Object.entries(NEEDS)) {
+      const named = scanner.scanImports(modules[file]!).map((i) => (i.path === "./live.js" ? "live.js" : (IMPORTS[i.path] ?? i.path)));
+      expect([file, [...new Set(named)].sort()]).toEqual([file, [...needs].sort()]);
+    }
+    expect(Object.keys(NEEDS).sort()).toEqual(Object.keys(modules).filter((f) => f.endsWith(".js")).sort());
   });
 
   test("that doesn't build shows where, and comes back once fixed", async () => {
