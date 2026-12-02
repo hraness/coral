@@ -1354,7 +1354,8 @@ export class LinksStore {
       const { by_json, by_kind: _k, files_here: _h, source: _s, open, ...rest } = r;
       yield JSON.stringify({ t: "post", ...rest, by: JSON.parse(by_json), open: !!open });
     }
-    for (const r of this.db.query("SELECT * FROM uses ORDER BY at, id").iterate() as Iterable<any>) yield JSON.stringify({ t: "use", ...r });
+    // Explicit panel controls operate only on the session's own Mac.
+    for (const r of this.db.query("SELECT * FROM uses WHERE what NOT GLOB 'panel-*' ORDER BY at, id").iterate() as Iterable<any>) yield JSON.stringify({ t: "use", ...r });
   }
 
   /**
@@ -1410,7 +1411,7 @@ export class LinksStore {
             posts++;
             threads.add(r.thread);
           }
-        } else if (r.t === "use") {
+        } else if (r.t === "use" && typeof r.what === "string" && !r.what.startsWith("panel-")) {
           const columns = USE_COLUMNS.filter((c) => r[c] !== undefined);
           this.db.query(`INSERT OR IGNORE INTO uses (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`).run(...columns.map((c) => r[c]));
         }

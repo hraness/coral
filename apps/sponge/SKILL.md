@@ -53,12 +53,12 @@ Pick the lowest rung that carries it:
 2. **A document**: one HTML, Markdown, SVG, image, PDF, CSV or JSON file, or a folder of them. Make an HTML page self-contained, or a folder with `index.html` and relative paths; nothing outside the post comes with it. A folder without a page opens on its `README.md`, or on a list of its files.
 3. **A page you are serving** on this Mac, such as a dev server the person should try. It shows only while your server runs.
 
-Write the title as what it is ("Coverage by package", not "Done!"), and `--why` as why the person should open it now: what changed, or what they decide. Then say it in chat in one line, such as "Posted the coverage report to Sponge: 3 packages fell under 80%."
+Give the result a title the person will recognize, such as "Coverage by package". Use `--why` for what changed or what they need to decide. **Paste the Markdown link that `post` prints into your reply**, alongside the finding. For example, say which three packages fell below 80% and link the report. The link opens the post in the session’s Sponge drawer.
 
 - **Keep one post current with `--as NAME`.** Posting to the same name in the same repository adds a version, and the person sees the newest. Name anything you will post again: a report you rerun, a page you keep changing. A session that posts more than 5 times in an hour is reminded to do this.
 - Sponge copies the files when you post, so deleting your worktree loses nothing. A file is at most 10 MB, a post 25 MB and 200 files. A text file that holds what looks like a credential is refused, with the line; take it out and post again.
-- `--open` shows it in a tab beside your session at once. Use it only when the person asked to see it now. A link, or a page that isn't on this Mac, opens in the person's browser only when they click it, so `--open` shows it in Sponge, under For you.
-- `--json` prints the post's id, name, version and where Sponge keeps its files.
+- Use `--open` when the person asks to see the result now. They choose whether to follow an external destination.
+- `--json` provides the stable `link` and ready-to-paste `markdown`. A named post keeps its link across versions. An unnamed post has its own link. Use `oh-sponge show NAME|ID` to get an existing post’s link.
 
 ### How a posted page runs
 
@@ -69,14 +69,18 @@ Posted files open from Sponge's file viewer, on a port of their own, and each po
 - Forms run their scripts but send nothing. A link to the web opens in the person's browser when they click it; a script can't open it for them.
 - Markdown shows as a page, with scripts off. Raw HTML in it stays, except tags that act on the whole page.
 
-### Show a post, or close it
+### Control your session’s Sponge drawer
 
 ```sh
-oh-sponge open pricing      # show a post in a tab beside this session
-oh-sponge close pricing     # close that tab when the person is done with it
+oh-sponge panel show          # reveal the drawer with its current tab
+oh-sponge panel hide          # put the drawer away, keeping its tabs
+oh-sponge panel focus         # select the Sponge library
+oh-sponge panel open pricing  # show this post in a tab
+oh-sponge panel focus pricing # select its tab if it is already open
+oh-sponge panel close pricing # close its tab, keeping the post in Sponge
 ```
 
-`open` takes a post's name or the id `oh-sponge posts` prints, and shows its newest version. Like `--open`, use it only when the person asked to see something, such as "show me the report again". OH shows it at once only when the person is looking at your session or has the panel open; otherwise it waits under For you. A link waits there too, for the person's click. Close a tab you opened once the person no longer needs it, for example after they chose one of the options it showed. The post stays in Sponge either way.
+These controls use the OH session ID already in your environment. Use them when the person asks to see, revisit or dismiss something. A post target can be its repository-scoped name, id or Sponge link. `open` shows the latest version. The older `oh-sponge open POST` and `oh-sponge close POST` commands also work.
 
 ## Make a tool the person comes back to
 
@@ -168,7 +172,7 @@ oh-sponge add https://example.com/post --by human --note "for the migration work
 Run these commands as usual, without asking for approval first. Where your session may not write Sponge's store:
 
 - `brief`, `search`, `recent`, `posts`, `show` and `copy` still read it. `search` and `recent` say so when they could not read other sessions' newest lines first.
-- `post`, `note`, `add`, `archive`, `unarchive`, `rename`, `pin`, `unpin`, `open`, `close` and `feedback` answer `Handed in`. Sponge applies them the next time it runs outside the sandbox, within a second while OH is open, so what you just posted may not be listed yet.
+- Writes such as `post`, `note` and `panel` may answer `Handed in`. Sponge applies them the next time it runs outside the sandbox, usually within a second while OH is open. You can already copy a handed-in post’s link into your reply. It resolves once Sponge accepts the post.
 - `app call` can read an app's data, and its writes fail.
 - When a command says nothing was recorded, ask the person to let you run that one command outside the sandbox.
 

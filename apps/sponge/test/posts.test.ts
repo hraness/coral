@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { stampAt } from "@hraness/coral/hlc";
 import { formatReport, report } from "../src/feedback.ts";
 import { BRIEF_LINES, briefShares, composeBrief, formatBrief } from "../src/post-commands.ts";
-import { asFile, checkPost, credentialIn, gatherFiles, LIMITS, placeOf, PostError, remoteScope, threadOf, type GatheredFile, type PostInput } from "../src/posts.ts";
+import { asFile, checkPost, credentialIn, gatherFiles, LIMITS, placeOf, PostError, postLink, postLinkText, remoteScope, threadOf, type GatheredFile, type PostInput } from "../src/posts.ts";
 import { findCredential } from "../src/scrub.ts";
 import { LinksStore } from "../src/store.ts";
 import type { Principal } from "../src/types.ts";
@@ -392,6 +392,26 @@ describe("finding a post by what someone typed", () => {
     expect(() => store.posts.resolve("coverage", "github.com/acme/third")).toThrow(`Posts in ${SCOPE}, ${OTHER} are named coverage`);
     expect(store.posts.resolve("coverage", OTHER)).toEqual({ thread: threadOf("", "coverage", OTHER) });
   });
+
+  test("a link finds the newest version of its exact thread from any repository", () => {
+    const store = storeIn();
+    const first = put(store, { name: "coverage" });
+    const plain = put(store);
+    put(store, { name: "coverage", scope: OTHER });
+    put(store, { name: first.thread, scope: OTHER });
+    const title = "Latest [tests]\nby package";
+    const latest = put(store, { name: "coverage", title, at: at(HOUR) });
+    for (const posted of [first, latest, plain]) {
+      const { link, markdown } = postLink(posted.thread, title);
+      expect(link).toBe(`oh-computer://sponge/post/${posted.thread}`);
+      expect(markdown).toBe(`[Latest \\[tests\\] by package](${link})`);
+      expect(postLinkText({ link, markdown }, false)).toBe(markdown);
+      expect(postLinkText({ link, markdown }, true)).toBe(`\x1b]8;;${link}\x1b\\${markdown}\x1b]8;;\x1b\\`);
+      expect(store.posts.resolve(link, OTHER)).toEqual({ thread: posted.thread });
+      for (const suffix of ["/", "?next=https://example.com", "#fragment"]) expect(store.posts.resolve(link + suffix, SCOPE)).toBeNull();
+    }
+    expect(store.posts.view(first.thread)?.id).toBe(latest.id);
+  });
 });
 
 describe("what is kept", () => {
@@ -560,6 +580,16 @@ describe("what is kept", () => {
 });
 
 describe("export and import", () => {
+  test("a panel control belongs to the Mac that received it", () => {
+    const from = storeIn();
+    from.posts.recordUse({ id: newId(), at: at(0), what: "panel-hide", by: CLAUDE, ohSession: "oh-4" });
+    const local = from.db.query("SELECT * FROM uses").get() as Record<string, unknown>;
+    const lines = [...from.exportLines()];
+    expect(lines.join("\n")).not.toContain("panel-hide");
+    const to = storeIn();
+    to.importLines([...lines, JSON.stringify({ t: "use", ...local })]);
+    expect(to.posts.stats().uses).toBe(0);
+  });
   test("posts, marks and reads travel without their files, and importing twice adds nothing", () => {
     const from = storeIn();
     const { thread } = put(from, { name: "coverage" });
