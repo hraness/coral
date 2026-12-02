@@ -9,6 +9,7 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { stampAt } from "@hraness/coral/hlc";
+import { StoreEvents } from "../src/events.ts";
 import { formatReport, report } from "../src/feedback.ts";
 import { BRIEF_LINES, briefShares, composeBrief, formatBrief } from "../src/post-commands.ts";
 import { asFile, checkPost, credentialIn, gatherFiles, LIMITS, placeOf, PostError, postLink, postLinkText, remoteScope, threadOf, type GatheredFile, type PostInput } from "../src/posts.ts";
@@ -580,16 +581,6 @@ describe("what is kept", () => {
 });
 
 describe("export and import", () => {
-  test("a panel control belongs to the Mac that received it", () => {
-    const from = storeIn();
-    from.posts.recordUse({ id: newId(), at: at(0), what: "panel-hide", by: CLAUDE, ohSession: "oh-4" });
-    const local = from.db.query("SELECT * FROM uses").get() as Record<string, unknown>;
-    const lines = [...from.exportLines()];
-    expect(lines.join("\n")).not.toContain("panel-hide");
-    const to = storeIn();
-    to.importLines([...lines, JSON.stringify({ t: "use", ...local })]);
-    expect(to.posts.stats().uses).toBe(0);
-  });
   test("posts, marks and reads travel without their files, and importing twice adds nothing", () => {
     const from = storeIn();
     const { thread } = put(from, { name: "coverage" });
@@ -609,26 +600,29 @@ describe("export and import", () => {
     expect(to.posts.stats()).toMatchObject({ posts: 3, uses: 1 });
   });
 
-  test("an ask to show a post travels with the OH session that made it; a copied post asks nothing", () => {
+  test("copies of a post and fresh drawer controls from another Mac never steer this session", () => {
     const from = storeIn();
     const { thread } = put(from, { name: "coverage", open: true, ohSession: "oh-4" });
-    from.posts.recordUse({ id: newId(), at: at(HOUR), what: "close", by: CLAUDE, session: "session-a", ohSession: "oh-4", post: thread });
+    from.posts.recordUse({ id: newId(), at: at(0), what: "close", by: CLAUDE, session: "session-a", ohSession: "oh-4", post: thread });
+    from.posts.recordUse({ id: newId(), at: at(0), what: "panel-hide", by: CLAUDE, ohSession: "oh-4" });
+    expect(new StoreEvents(from).recentRequests().map((r) => r.what)).toEqual(["open", "close", "panel"]);
+    const exported = [...from.exportLines()];
+    expect(exported.map((line) => JSON.parse(line).t)).not.toContain("use");
+    // Also accept an older export that includes fresh requests, with or without an OH session.
+    const uses = from.db.query("SELECT * FROM uses").all() as Record<string, unknown>[];
+    const older = uses.map((use) => JSON.stringify({ t: "use", ...use }));
+    older.push(JSON.stringify({ t: "use", ...uses[0], id: newId(), oh_session: undefined }));
     const to = storeIn();
-    to.importLines([...from.exportLines()]);
-    const asks = (store: LinksStore) => store.db.query("SELECT what, oh_session FROM uses ORDER BY at").all();
-    expect(asks(to)).toEqual(asks(from));
-    expect(asks(to)).toEqual([
-      { what: "open", oh_session: "oh-4" },
-      { what: "close", oh_session: "oh-4" },
-    ]);
-    // An export from before asks had an OH session still imports.
-    const older = [...from.exportLines()].map((line) => line.replace(/,"oh_session":"oh-4"/g, ""));
-    const third = storeIn();
-    third.importLines(older);
-    expect(asks(third)).toEqual([
-      { what: "open", oh_session: null },
-      { what: "close", oh_session: null },
-    ]);
+    const events = new StoreEvents(to);
+    const requests: string[] = [];
+    events.onTab((r) => requests.push(r.what));
+    for (const posts of [1, 0]) {
+      expect(to.importLines([...exported, ...older]).posts).toBe(posts);
+      events.check();
+      expect(requests).toEqual([]);
+      expect(new StoreEvents(to).recentRequests()).toEqual([]);
+    }
+    expect(to.posts.view(thread)?.title).toBe("Coverage by package");
   });
 });
 
