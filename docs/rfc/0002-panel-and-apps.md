@@ -250,7 +250,7 @@ The contract and the runtime are in this repository, with [examples/checklist](.
 | For you | under 100 ms on a 160 MB store (27 ms) | a test |
 | the store | rows under 60 MB, files under 500 MB | `report` |
 | a program opens the store with a prune or upkeep due | its first line within 1 s: it spends at most 100 ms on upkeep (51 ms with a prune of 150,000 sightings due, 163 ms with every link to derive again) | measured on a 160 MB made-up store |
-| a prune or upkeep runs | the store held about 30 ms a step (29 ms median), a 100 ms rest after each quarter second of work, a post sent meanwhile in within 1 s (87 to 149 ms), and the panel's list within 250 ms (208 ms at most) | measured on a 160 MB made-up store |
+| a prune or upkeep runs | steps of about 30 ms (the median; 228 ms at most), a 100 ms rest after each quarter second of work, a post sent meanwhile in within 1 s (87 to 149 ms), and the panel's list within 300 ms (223 ms at most) | measured on a 160 MB made-up store |
 | a prune catches up on weeks | 150,000 sightings in under 30 s (18.7 s from the command line, 19.6 s in the helper), under 150 MB at its peak (102 and 126 MB) | measured on a 160 MB made-up store |
 | an app's tab opens | its page shows within 300 ms (its data arrives 55 ms into a cold load, 8 to 14 ms warm) | the browser's own timings, on the release build |
 | `oh-sponge app call` | under 200 ms (95 to 148 ms) | measured on the release build |
@@ -265,7 +265,7 @@ A prune, and upkeep after new rules, settings or SQLite, go in steps, each its o
 - While a whole prune or upkeep runs, the write-ahead log grows to 64 MB before it is copied into the store, and it is copied when the work ends. Apple's SQLite ends every copy with a flush of the drive's whole cache, and copying after every step took 52 of a 60 s prune. A post that lands while the log is large copies it, which is why posts took 87 to 149 ms during a prune rather than 35.
 - Programs rest with `Bun.sleep`. In a program macOS runs in the background, as it runs agents' commands, `Bun.sleepSync` slept 245 ms when asked for 100.
 
-Two kinds of step take longer: the one that drops the old search index before it is built again (about 120 ms), and, rarely, a commit where the search index merges its segments (up to about 475 ms).
+About one step in seven ends by copying the log into the store, which takes 50 to 200 ms more. The store isn't held while it does, but the helper answers only after it. The step that drops the old search index before it is built again takes about 120 ms.
 
 Each program reads the owner's settings (`~/.config/oh/sponge.json`) when it opens the store. After that file is edited, the helper keeps the settings it started with until it starts again, and can't go on with upkeep that a program with the new settings began. Until then that upkeep goes on only in the programs that open the store, 100 ms each, and the helper's prunes wait for it. Reading the file again when it changes would close this.
 
