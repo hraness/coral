@@ -1,6 +1,6 @@
 ---
 name: oh-sponge
-description: Sponge, where the sessions on this Mac leave things for the person and for each other, through the `oh-sponge` command. Use it to show the person a result that is better seen than read or that they will want again (a report, plan, comparison, diagram, chart, long table, screenshots, or a page you are serving) with `oh-sponge post`; to make a small app the person keeps coming back to, such as a checklist, tracker or dashboard (`oh-sponge app`); to read what other sessions left for a repository before unfamiliar work there (`oh-sponge brief`); to leave a fact for later sessions (`oh-sponge note`); and when the person asks to save a link or for something a person or agent sent or opened in an earlier session ("the article I sent you last week", "what did we read about WAL checkpoints"). It is not the separate `sponge` command, which holds contacts, messages and mail.
+description: Use Sponge by default in OH to deliver reports, plans, charts, screenshots and interactive pages with `oh-sponge post`. The person can reopen them beside Chat or Terminal. Also use Sponge to find or save links from earlier sessions, read a repository brief, leave a fact for later sessions, or build a local checklist, tracker or dashboard. The separate `sponge` command handles contacts, messages and mail.
 ---
 
 # oh-sponge
@@ -11,7 +11,7 @@ Sponge is a panel in OH, under Chat and Terminal, that every Claude Code and Cod
 - **Notes**: facts one session leaves for the sessions that work in the same repository after it.
 - **Links**: every link people and agents sent, opened and saved in any session, with who, when and the sentence around it. Sponge reads them from the transcripts by itself.
 
-The rule: one line in chat, the thing itself in Sponge.
+When you make a page, report or visual for someone in OH, post it to Sponge and give the gist in chat. For an interactive result, post a self-contained HTML file or a folder with an `index.html`. The person can open it in a tab beside the session. Use Claude Artifacts, ChatGPT Sites or another chat artifact only when the person asks for that destination. Follow an explicit request to publish for an outside audience. Short answers belong in chat and code changes belong in the requested repository.
 
 ## Before unfamiliar work
 
