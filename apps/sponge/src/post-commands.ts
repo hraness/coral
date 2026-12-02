@@ -519,31 +519,24 @@ export function panel(ctx: PostContext, args: string[]): number {
   return 0;
 }
 
-/**
- * Ask OH to show a post in a tab beside the session, or to close that tab. OH reads the ask from
- * Sponge and shows it at once only for the session the person is looking at (RFC 0002, "Who may
- * open the panel"); the post stays in For you either way. An address that isn't on this Mac never
- * opens on an agent's ask: OH shows it in For you, and it opens in the person's browser when they
- * click it.
- */
+/** Older callers use these events to address the issuing session's tabs. */
 export function tab(ctx: PostContext, what: "open" | "close", ref: string | undefined): number {
   const view = tabTarget(ctx, what, ref);
   const e = ctx.envelope();
   const applied = ctx.commit({ ...e, kind: what, thread: view.thread, ohSession: ctx.env.OH_SESSION_ID });
   if (ctx.flag("json")) ctx.print(JSON.stringify({ [what === "open" ? "opened" : "closed"]: view.title, handedIn: !applied, thread: view.thread }));
   else if (!applied) ctx.print(`Handed in: ${what} “${view.title}”.\n${HANDED_IN}`);
-  else if (what === "open" && opensInBrowser(view)) ctx.print(`Asked OH to show “${view.title}”. It opens in the person's browser only when they click it, so it waits for them in Sponge, under For you.`);
-  else if (what === "open") ctx.print(`Asked OH to show “${view.title}”. If the person is looking at another session, it waits for them in Sponge, under For you.`);
+  else if (what === "open" && ctx.env.OH_SESSION_ID) {
+    const follow = hasExternalAddress(view) ? " The person can follow the external address from that tab." : "";
+    ctx.print(`Asked OH to show “${view.title}” in this session’s Sponge drawer.${follow}`);
+  } else if (what === "open") ctx.print(`The person can open “${view.title}” from the Sponge library.`);
   else ctx.print(`Asked OH to close “${view.title}”. It stays in Sponge.`);
   if (!ctx.env.OH_SESSION_ID && what === "open") ctx.warn("This session does not run in OH, so nothing opens on its own. The person finds it in Sponge.");
   return 0;
 }
 
-/**
- * Whether OH opens a post in the person's browser, on their click, rather than in a tab: a link, or a
- * page that isn't on this Mac (`SpongeTabs.opening` in Oh.app).
- */
-function opensInBrowser(view: PostView): boolean {
+/** The drawer lets the person follow a web link or non-loopback page from its tab. */
+function hasExternalAddress(view: PostView): boolean {
   if (view.kind === "link") return true;
   if (view.kind !== "page" || !view.url) return false;
   try {

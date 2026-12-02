@@ -660,7 +660,7 @@ describe("serve --json", () => {
       expect(told[1]).toMatchObject({ event: "attention", new: 2, title: "Coverage by package", ohSession: "oh-7", bySession: { "oh-7": 2 } });
       // OH never loads an address elsewhere on an agent's ask, and the session is told the person's click opens it.
       const link = (JSON.parse(sponge("posts", "--json")) as { ref: string; title: string }[]).find((p) => p.title === "Coverage by package");
-      expect(sponge("open", String(link?.ref))).toStartWith("Asked OH to show “Coverage by package”. It opens in the person's browser only when they click it");
+      expect(sponge("open", String(link?.ref))).toContain("The person can follow the external address from that tab.");
       expect(await nextLine()).toMatchObject({ event: "open", kind: "link", title: "Coverage by package", url: "https://example.org/coverage" });
 
       // A file post opens from the viewer, on its own port.
@@ -669,7 +669,7 @@ describe("serve --json", () => {
       expect(made).toMatchObject({ link: `oh-computer://sponge/post/${made.thread}`, markdown: `[Coverage report](oh-computer://sponge/post/${made.thread})` });
       expect(sponge("show", made.link)).toContain(made.markdown);
       expect(await nextLine()).toMatchObject({ event: "attention", new: 3 });
-      expect(sponge("open", "report")).toStartWith("Asked OH to show “Coverage report”.");
+      expect(sponge("open", "report")).toContain("“Coverage report” in this session’s Sponge drawer.");
       const opened = await nextLine();
       expect(opened).toMatchObject({ event: "open", kind: "file", title: "Coverage report", ohSession: "oh-7" });
       expect(String(opened.url)).toStartWith(`${address.files}/`);
@@ -701,12 +701,12 @@ describe("serve --json", () => {
       const ref = (title: string) => String((JSON.parse(sponge("posts", "--json")) as { ref: string; title: string }[]).find((p) => p.title === title)?.ref);
       sponge("post", "http://192.168.1.20:8080/", "--title", "Board on the build box", "--why", "You asked where the board runs");
       expect(await nextLine()).toMatchObject({ event: "attention", new: 4 });
-      expect(sponge("open", ref("Board on the build box"))).toStartWith("Asked OH to show “Board on the build box”. It opens in the person's browser only when they click it");
+      expect(sponge("open", ref("Board on the build box"))).toContain("The person can follow the external address from that tab.");
       expect(await nextLine()).toMatchObject({ event: "open", kind: "page", url: "http://192.168.1.20:8080/" });
       const preview = sponge("post", "http://127.0.0.1:4173/", "--title", "Preview of the fix", "--why", "You asked to try it");
       expect(preview).toMatch(/\[Preview of the fix\]\(oh-computer:\/\/sponge\/post\/[0-9a-f]{16}\)\n$/);
       expect(await nextLine()).toMatchObject({ event: "attention", new: 5 });
-      expect(sponge("open", ref("Preview of the fix"))).toStartWith("Asked OH to show “Preview of the fix”. If the person is looking at another session");
+      expect(sponge("open", ref("Preview of the fix"))).toContain("“Preview of the fix” in this session’s Sponge drawer.");
       expect(await nextLine()).toMatchObject({ event: "open", kind: "page", url: "http://127.0.0.1:4173/" });
     } finally {
       serve.stdin.end();

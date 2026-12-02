@@ -5,7 +5,7 @@ description: Use Sponge by default in OH to deliver reports, plans, charts, scre
 
 # oh-sponge
 
-Sponge is a panel in OH, under Chat and Terminal, that every Claude Code and Codex session on this Mac shares. It holds three things:
+Every Claude Code and Codex session on this Mac shares one Sponge library. Each OH session has its own drawer under Chat and Terminal, with its own open tabs. The library holds three things:
 
 - **Posts**: pages, files and links a session made or found for the person. The person reads them under For you.
 - **Notes**: facts one session leaves for the sessions that work in the same repository after it.
@@ -80,7 +80,7 @@ oh-sponge panel focus pricing # select its tab if it is already open
 oh-sponge panel close pricing # close its tab, keeping the post in Sponge
 ```
 
-These controls use the OH session ID already in your environment. Use them when the person asks to see, revisit or dismiss something. A post target can be its repository-scoped name, id or Sponge link. `open` shows the latest version. The older `oh-sponge open POST` and `oh-sponge close POST` commands also work.
+These controls use the OH session ID already in your environment. Use them when the person asks to see, revisit or dismiss something. When the person is reading another conversation, the change is waiting in your drawer when they return. A post target can be its repository-scoped name, id or Sponge link. `open` shows the latest version. For an external address, the tab lets the person choose whether to visit it. The older `oh-sponge open POST` and `oh-sponge close POST` commands also work.
 
 ## Make a tool the person comes back to
 
