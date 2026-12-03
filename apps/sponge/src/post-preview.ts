@@ -5,7 +5,7 @@ import { decodeEntities } from "@hraness/coral/markdown";
 import { fileType, type PostView } from "./posts.ts";
 
 const limit = 96 * 1024;
-const compact = (s: string, length = 420) => s.replace(/\s+/g, " ").trim().slice(0, length);
+const compact = (s: string, length = 420) => s.replace(/\s+/g, " ").trim().slice(0, length).replace(/[\uD800-\uDBFF]$/, "").toWellFormed();
 
 /** Read the opening of the posted entry, without running a page, contacting its server, or syncing a file. */
 export async function postPreview(post: PostView, folder: string | null) {
