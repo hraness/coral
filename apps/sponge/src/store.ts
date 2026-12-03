@@ -1438,7 +1438,10 @@ export class LinksStore {
             .run(r.id, r.key, r.field, r.value, r.stamp, r.device, key);
           if (res.changes) {
             marks++;
-            if (key) postArchiveKeys.add(key);
+            if (key) {
+              postArchiveKeys.add(key);
+              this.posts.offerArchive(r.id);
+            }
             if (isPostKey(r.key)) threads.add(r.key.slice("post:".length));
             else states.add(r.key);
             this.clock.observe(r.stamp);

@@ -378,6 +378,15 @@ export class PostStore {
     }
   }
 
+  /** Relay an archive even when the device no longer has its original post. */
+  offerArchive(id: string): void {
+    if (!this.db.query("SELECT 1 FROM sqlite_master WHERE name='board_journal'").get()) return;
+    this.db.query(`INSERT OR IGNORE INTO board_marks(id,key,field,value,stamp,device)
+      SELECT id,key,field,value,stamp,device FROM marks WHERE id=? AND post_link_key IS NOT NULL`).run(id);
+    this.db.query("DELETE FROM board_journal WHERE kind='mark' AND ref=?").run(id);
+    this.db.query("INSERT INTO board_journal(kind,ref) VALUES('mark',?)").run(id);
+  }
+
   /** Refresh known cards when a paired archive arrives on its own. */
   refreshAddress(address: string): void {
     const shares = this.db.query("SELECT t.thread FROM posts p JOIN threads t ON t.latest=p.id WHERE p.link_key=?")

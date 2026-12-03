@@ -111,6 +111,12 @@ test("a public link stays archived on new peers after its source share is manual
   expect(b.posts.view(offline.thread)?.archived).toBe(true);
   copy(b, a);
   expect(a.posts.view(offline.thread)?.archived).toBe(true);
+
+  const restored = replica();
+  op(restored, "cursor", { peer: a.device.id });
+  restored.importLines(a.exportLines());
+  const restoredBatch = copy(restored, replica());
+  expect(restoredBatch.records).toContainEqual(expect.objectContaining({ t: "mark", target: "post:" + first.thread, field: "archived" }));
 });
 
 test("legacy records feed a bounded allowlist; state is passive on a new peer and converges in both directions", () => {

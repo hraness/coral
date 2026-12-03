@@ -181,9 +181,7 @@ function applyRecord(store: LinksStore, peer: string, r: BoardRecord) {
         .run(r.id, r.target, r.field, JSON.stringify(r.value), r.stamp, r.device, r.linkKey).changes;
       if (changed) {
         store.clock.observe(r.stamp);
-        // Relay the durable mark even when this device never had the source post.
-        db.query("DELETE FROM board_journal WHERE kind='mark' AND ref=?").run(r.id);
-        db.query("INSERT INTO board_journal(kind,ref) VALUES('mark',?)").run(r.id);
+        store.posts.offerArchive(r.id);
         store.posts.refreshAddress(r.linkKey);
       }
       return;
