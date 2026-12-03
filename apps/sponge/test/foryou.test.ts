@@ -79,7 +79,7 @@ describe("Posted to you", () => {
     const { store } = storeAt();
     try {
       const url = "https://sqlite.org/docs/";
-      const original = post(store, { name: "first-share", title: "First share", why: "From the first session", url, ago: DAY });
+      const original = post(store, { title: "First share", why: "From the first session", url, ago: DAY });
       const latest = post(store, { title: "Latest share", why: "From the follow-up", url: "http://www.sqlite.org/docs?utm_source=chat#intro", ago: HOUR });
       store.importLines([seen(url, { ago: 2 * HOUR })]);
 
@@ -100,10 +100,6 @@ describe("Posted to you", () => {
       store.posts.mark(latest, "archived", true);
       expect(store.posts.list({ kinds: ["link"] })).toEqual([]);
       expect(store.posts.list({ kinds: ["link"], archived: true }).map((p) => p.thread)).toEqual([latest]);
-
-      const repeated = post(store, { title: "Shared again", url, ago: HOUR / 2 });
-      expect(repeated).toBe(latest);
-      expect(store.posts.list({ kinds: ["link"] }).map((p) => [p.thread, p.shares])).toEqual([[latest, 3]]);
     } finally { store.close(); }
   });
 

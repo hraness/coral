@@ -10,7 +10,7 @@
 import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { ago, size, when } from "./format.ts";
-import { LIMITS, PostError, STDIN_TYPES, addressKind, asFile, checkPost, credentialIn, gatherFiles, linkedThread, noteTitle, placeOf, postLink, postLinkKey, postLinkText, postRef, threadOf, type GatheredFile, type Place, type PostKind, type PostMarkField, type PostView } from "./posts.ts";
+import { LIMITS, PostError, STDIN_TYPES, addressKind, asFile, checkPost, credentialIn, gatherFiles, linkedThread, noteTitle, placeOf, postLink, postLinkText, postRef, threadOf, type GatheredFile, type Place, type PostKind, type PostMarkField, type PostView } from "./posts.ts";
 import { isPanelAction, type Applied, type SpongeRecord } from "./records.ts";
 import { fileStatus, preferFile } from "./board-files.ts";
 import { FOR_PERSON } from "./foryou.ts";
@@ -132,7 +132,7 @@ export async function post(ctx: PostContext, targets: string[]): Promise<number>
   for (const n of notices) ctx.warn(n);
   const what = kind === "file" ? `${files.length} file${files.length === 1 ? "" : "s"}, ${size(files.reduce((n, f) => n + f.bytes, 0))}` : url!;
   if (!applied || applied.kind !== "post") {
-    const thread = threadOf(e.id, checked.name, checked.scope, postLinkKey(checked.kind, checked.url));
+    const thread = threadOf(e.id, checked.name, checked.scope);
     const links = postLink(thread, checked.title);
     if (ctx.flag("json")) ctx.print(JSON.stringify({ posted: checked.title, handedIn: true, id: e.id, ref: postRef({ name: checked.name ?? null, thread }), thread, ...links }));
     else ctx.print(`Handed in: “${checked.title}” (${what}).\n${HANDED_IN}\n${postLinkText(links, !!process.stdout.isTTY)}`);

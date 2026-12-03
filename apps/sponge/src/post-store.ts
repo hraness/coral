@@ -141,8 +141,7 @@ export class PostStore {
     throw new PostError("The post's files are missing.");
   }): { created: boolean; thread: string } {
     const p = checkPost(input);
-    const linkKey = postLinkKey(p.kind, p.url);
-    const thread = threadOf(p.id, p.name, p.scope, linkKey);
+    const thread = threadOf(p.id, p.name, p.scope);
     if (this.has(p.id)) return { created: false, thread };
     if (p.name) this.sameClass(thread, p.kind, p.name);
     let staged: string | null = null;
@@ -177,7 +176,7 @@ export class PostStore {
             p.id, thread, p.kind, p.at, p.title, p.why ?? null, p.url ?? null, p.body ?? null, p.name ?? null, p.scope, p.place ?? null,
             p.folder ?? null, p.files ? JSON.stringify(p.files) : null, p.entry ?? null, (p.files ?? []).reduce((n, f) => n + f.bytes, 0),
             p.open ? 1 : 0, p.by.kind, JSON.stringify(p.by), p.session ?? null, p.ohSession ?? null, this.store.device.id, source, staged ? 1 : 0,
-            linkKey,
+            postLinkKey(p.kind, p.url),
           );
         this.recomputeThread(thread);
         // `post --open` asks OH to show it, as `oh-board open` does. A copy from another device
