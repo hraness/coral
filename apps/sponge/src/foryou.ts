@@ -14,8 +14,8 @@
  * A post is new until the person looks at For you after it arrived. `unseenPosts` is that rule,
  * for the page's dots and for OH's count (events.ts).
  */
-import type { PostKind, PostView } from "./posts.ts";
-import { representativePostForLink } from "./post-store.ts";
+import { LINK_SHARE_SCHEMA, postLinkKey, type PostKind, type PostView } from "./posts.ts";
+import { newLinkCard } from "./post-store.ts";
 import type { LinksStore } from "./store.ts";
 import { canonicalize } from "./url.ts";
 
@@ -79,19 +79,20 @@ export interface ForYou {
  * not archived, not opened since their latest version, and newer than the person's last look at
  * For you. A post the person made is never new to them.
  */
-export function unseenPosts(store: LinksStore, now: Date): { thread: string; title: string; ohSession: string | null }[] {
+export function unseenPosts(store: LinksStore, now: Date): { thread: string; title: string; ohSession: string | null; linkKey: string | null }[] {
   const since = new Date(now.getTime() - FOR_YOU.postDays * DAY_MS).toISOString();
   const seen = store.forYouSeen();
   return store.db
     .query(
-      `SELECT t.thread, coalesce(nullif(t.title, ''), p.title) AS title, p.oh_session AS ohSession
+      `SELECT t.thread, coalesce(nullif(t.title, ''), p.title) AS title, p.oh_session AS ohSession,
+          ${store.schema >= LINK_SHARE_SCHEMA ? "p.link_key" : "NULL"} AS linkKey
          FROM threads t JOIN posts p ON p.id = t.latest
         WHERE t.kind != 'note' AND t.archived = 0 AND t.last_at > ?
-          AND ${representativePostForLink(store.schema)}
+          AND ${newLinkCard(store.schema)}
           AND (t.opened_at IS NULL OR t.opened_at < t.last_at) AND p.by_kind != 'human'
         ORDER BY t.last_at DESC, t.thread DESC`,
     )
-    .all(seen && seen > since ? seen : since) as { thread: string; title: string; ohSession: string | null }[];
+    .all(seen && seen > since ? seen : since) as ReturnType<typeof unseenPosts>;
 }
 
 /**
@@ -149,12 +150,13 @@ export function forYou(store: LinksStore, options: { now: Date; ohSession?: stri
 
   // Posted to you.
   const since = ago(FOR_YOU.postDays);
-  const unseen = new Set(unseenPosts(store, now).map((r) => r.thread));
+  const unseen = new Set(unseenPosts(store, now).map((r) => r.linkKey ?? r.thread));
   const base = { kinds: FOR_PERSON, since };
   const first = options.ohSession ? store.posts.list({ ...base, ohSession: options.ohSession, limit: FOR_YOU.posts }) : [];
-  const firstThreads = new Set(first.map((p) => p.thread));
-  const rest = store.posts.list({ ...base, limit: FOR_YOU.posts + first.length }).filter((p) => !firstThreads.has(p.thread));
-  const posts = [...first, ...rest].slice(0, FOR_YOU.posts).map((p): ForYouPost => ({ ...p, new: unseen.has(p.thread) }));
+  const card = (p: PostView) => postLinkKey(p.kind, p.url) ?? p.thread;
+  const firstCards = new Set(first.map(card));
+  const rest = store.posts.list({ ...base, limit: FOR_YOU.posts + first.length }).filter((p) => !firstCards.has(card(p)));
+  const posts = [...first, ...rest].slice(0, FOR_YOU.posts).map((p): ForYouPost => ({ ...p, new: unseen.has(card(p)) }));
   const postsTotal = store.posts.count(base);
   const postedKeys = JSON.stringify(posts.flatMap((p) => {
     const key = p.kind === "link" && p.url ? canonicalize(p.url)?.key : undefined;

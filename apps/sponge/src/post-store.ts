@@ -44,12 +44,12 @@ import type { Principal } from "./types.ts";
 export const postKey = (thread: string) => `post:${thread}`;
 export const isPostKey = (key: string) => key.startsWith("post:");
 
-/** Pick one card per address. A pin keeps its place when the address is shared again. */
-export function representativePostForLink(schema: number): string {
+/** A repeat share keeps the opened state of its address. */
+export function newLinkCard(schema: number): string {
   if (schema < LINK_SHARE_SCHEMA) return "1";
   return `(p.link_key IS NULL OR NOT EXISTS (
     SELECT 1 FROM posts newer JOIN threads other ON other.thread=newer.thread AND other.latest=newer.id
-    WHERE newer.link_key=p.link_key AND (other.pinned,newer.at,newer.id) > (t.pinned,p.at,p.id)
+    WHERE newer.link_key=p.link_key AND (other.opened_at IS NOT NULL OR (other.archived=0 AND (newer.at,newer.id) > (p.at,p.id)))
   ))`;
 }
 
@@ -182,7 +182,8 @@ export class PostStore {
         // `post --open` asks OH to show it, as `oh-board open` does. A copy from another device
         // asks nothing here.
         if (p.open && p.kind !== "note" && source !== "import")
-          this.recordUse({ id: p.id, at: p.at, what: "open", by: p.by, session: p.session, ohSession: p.ohSession, scope: p.scope, post: thread });
+          this.recordUse({ id: p.id, at: p.at, what: "open", by: p.by, session: p.session, ohSession: p.ohSession, scope: p.scope,
+            post: this.shareThread(p.kind, p.url, thread, p.name) });
         return true;
       });
       if (created && source !== "import") nudgeBoard(this.db.filename);
@@ -288,12 +289,23 @@ export class PostStore {
         const last = this.db.query("SELECT value FROM marks WHERE key = ? AND field = 'opened' ORDER BY value DESC LIMIT 1").get(postKey(thread)) as { value: string } | null;
         if (last && Math.abs(Date.parse(JSON.parse(last.value)) - Date.parse(clean as string)) < OPEN_EVERY_MS) return false;
       }
+      const targets = [thread];
+      if (this.store.schema >= LINK_SHARE_SCHEMA) {
+        // Act on the displayed address. The v1 catalog still carries ordinary thread marks.
+        const peers = this.db.query(`SELECT other.thread FROM threads original
+          JOIN posts p ON p.id=original.latest JOIN posts share ON share.link_key=p.link_key
+          JOIN threads other ON other.thread=share.thread AND other.latest=share.id
+          WHERE original.thread=? AND other.thread<>? ORDER BY other.thread`).all(thread, thread) as { thread: string }[];
+        targets.push(...peers.map((peer) => peer.thread));
+      }
+      const insert = this.db.query("INSERT OR IGNORE INTO marks (id, key, field, value, stamp, device) VALUES (?, ?, ?, ?, ?, ?)");
       const stamp = made?.stamp ?? this.store.clock.tick();
       if (made) this.store.clock.observe(made.stamp);
-      this.db
-        .query("INSERT OR IGNORE INTO marks (id, key, field, value, stamp, device) VALUES (?, ?, ?, ?, ?, ?)")
-        .run(made?.id ?? stamp, postKey(thread), field, JSON.stringify(clean), stamp, this.store.device.id);
-      this.recomputeThread(thread);
+      for (const [index, target] of targets.entries()) {
+        const id = index === 0 ? made?.id ?? stamp : `r${createHash("sha256").update(`${stamp}\n${target}`).digest("hex").slice(0, 16)}`;
+        if (insert.run(id, postKey(target), field, JSON.stringify(clean), stamp, this.store.device.id).changes === 0) continue;
+        this.recomputeThread(target);
+      }
       return true;
     });
     if (changed && field !== "opened") nudgeBoard(this.db.filename);
@@ -479,6 +491,15 @@ export class PostStore {
     return this.db.query("SELECT id,at,why,by_json,device,place FROM posts WHERE link_key=? ORDER BY at DESC,id DESC LIMIT 40").all(key) as LinkShare[];
   }
 
+  /** A repeat share can reuse the first permalink in this store, including on an older paired device. */
+  shareThread(kind: PostKind, url: string | null | undefined, thread: string, name?: string | null): string {
+    const key = postLinkKey(kind, url);
+    if (name || !key || this.store.schema < LINK_SHARE_SCHEMA) return thread;
+    const first = this.db.query(`SELECT p.thread FROM posts p JOIN threads t ON t.thread=p.thread AND t.latest=p.id
+      WHERE p.link_key=? AND p.name IS NULL ORDER BY p.at,p.id LIMIT 1`).get(key) as { thread: string } | null;
+    return first?.thread ?? thread;
+  }
+
   private static readonly VIEW_COLUMNS = `SELECT p.*, t.versions, t.first_at AS thread_first, t.archived, t.pinned, t.title AS custom_title, t.opened_at, ss.title AS session_title`;
   private static readonly VIEW = PostStore.VIEW_COLUMNS + " FROM threads t JOIN posts p ON p.id = t.latest LEFT JOIN sessions ss ON ss.id = p.session";
 
@@ -499,9 +520,15 @@ export class PostStore {
   list(f: PostFilter = {}): PostView[] {
     if (!this.available) return [];
     const { where, args } = this.filter(f);
-    const order = f.pinnedFirst ? "t.pinned DESC, t.last_at DESC" : "t.last_at DESC";
+    const order = f.pinnedFirst ? "pinned DESC, at DESC" : "at DESC";
+    const eligible = `${PostStore.VIEW}${where.length ? ` WHERE ${where.join(" AND ")}` : ""}`;
+    const cards = this.groupsLinks(f)
+      ? `SELECT * FROM (SELECT eligible.*, row_number() OVER (
+          PARTITION BY coalesce(link_key,'post:'||thread) ORDER BY pinned DESC,at DESC,id DESC
+        ) AS share_rank FROM (${eligible}) eligible) WHERE share_rank=1`
+      : eligible;
     const rows = this.db
-      .query(`${PostStore.VIEW}${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY ${order}, t.thread LIMIT ?`)
+      .query(`SELECT * FROM (${cards}) ORDER BY ${order},thread LIMIT ?`)
       .all(...args, f.limit ?? 25) as any[];
     return rows.map((r) => this.toView(r));
   }
@@ -510,11 +537,16 @@ export class PostStore {
   count(f: PostFilter = {}): number {
     if (!this.available) return 0;
     const { where, args } = this.filter(f);
-    return (this.db.query(`SELECT count(*) AS n FROM threads t JOIN posts p ON p.id = t.latest${where.length ? ` WHERE ${where.join(" AND ")}` : ""}`).get(...args) as { n: number }).n;
+    const subject = this.groupsLinks(f) ? "DISTINCT coalesce(p.link_key,'post:'||t.thread)" : "*";
+    return (this.db.query(`SELECT count(${subject}) AS n FROM threads t JOIN posts p ON p.id = t.latest${where.length ? ` WHERE ${where.join(" AND ")}` : ""}`).get(...args) as { n: number }).n;
+  }
+
+  private groupsLinks(f: PostFilter): boolean {
+    return this.store.schema >= LINK_SHARE_SCHEMA && (!f.kinds?.length || f.kinds.includes("link"));
   }
 
   private filter(f: PostFilter): { where: string[]; args: (string | number | null)[] } {
-    const where = [representativePostForLink(this.store.schema)];
+    const where: string[] = [];
     const args: (string | number | null)[] = [];
     if (f.scope !== undefined) {
       if (f.scope === null) where.push("t.scope IS NULL");

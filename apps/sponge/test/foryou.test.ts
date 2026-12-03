@@ -80,26 +80,36 @@ describe("Posted to you", () => {
     try {
       const url = "https://sqlite.org/docs/";
       const original = post(store, { title: "First share", why: "From the first session", url, ago: DAY });
-      const latest = post(store, { title: "Latest share", why: "From the follow-up", url: "http://www.sqlite.org/docs?utm_source=chat#intro", ago: HOUR });
+      const latest = post(store, { title: "Latest share", why: "From the follow-up", url: "http://www.sqlite.org/docs?utm_source=chat#intro",
+        ago: HOUR, scope: "github.com/acme/other", ohSession: "oh-other" });
       store.importLines([seen(url, { ago: 2 * HOUR })]);
 
       const cards = store.posts.list({ kinds: ["link"] });
       expect(cards.map((p) => [p.thread, p.shares])).toEqual([[latest, 2]]);
       expect(store.posts.count({ kinds: ["link"] })).toBe(1);
       expect(store.posts.view(original)?.title).toBe("First share");
+      expect(store.posts.shareThread("link", url, latest)).toBe(original);
+      expect(store.posts.list({ scope: SCOPE }).map((p) => p.thread)).toEqual([original]);
+      expect(store.posts.list({ words: ["first session"] }).map((p) => p.thread)).toEqual([original]);
+      expect(forYou(store, { now: NOW, ohSession: "oh-1" }).posted.items.map((p) => p.thread)).toEqual([original]);
       expect(store.posts.linkShares(cards[0]!).map((s) => s.why)).toEqual(["From the follow-up", "From the first session"]);
       const home = forYou(store, { now: NOW });
       expect(home.posted.items.map((p) => p.thread)).toEqual([latest]);
       expect(home.new).toBe(1);
       expect(home.fromYou.items).toEqual([]);
 
+      store.posts.mark(original, "opened", NOW.toISOString());
+      expect(forYou(store, { now: NOW }).new).toBe(0);
+
       store.posts.mark(original, "pinned", true);
-      expect(store.posts.list({ kinds: ["link"] }).map((p) => p.thread)).toEqual([original]);
+      expect(store.posts.list({ kinds: ["link"] }).map((p) => [p.thread, p.pinned])).toEqual([[latest, true]]);
       store.posts.mark(original, "pinned", false);
 
       store.posts.mark(latest, "archived", true);
       expect(store.posts.list({ kinds: ["link"] })).toEqual([]);
       expect(store.posts.list({ kinds: ["link"], archived: true }).map((p) => p.thread)).toEqual([latest]);
+      store.prune({ now: new Date(NOW.getTime() + 31 * DAY) });
+      expect(store.posts.list({ kinds: ["link"] })).toEqual([]);
     } finally { store.close(); }
   });
 

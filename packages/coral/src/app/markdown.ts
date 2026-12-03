@@ -126,7 +126,7 @@ export function safeMarkdown(text: string): string {
 
 /** Notes and excerpts use the same Markdown renderer as posted files. Images are shown as alt text. */
 export function snippetMarkdown(text: string | null | undefined): string | undefined {
-  if (!text || !/[*_`\[<>~\n]|https?:\/\//.test(text)) return undefined;
+  if (!text || !/[*_`\[<>~\n]|https?:\/\/|^(?: {4}|\t| {0,3}(?:#{1,6}(?:\s|$)|[-+]\s|\d+[.)]\s|-{3,}\s*$))/.test(text)) return undefined;
   const readable = text.replace(/\[([^\[\]\n]+)\]\((?:https?:\/\/|oh-computer:\/\/)[^)\n]*$/, "$1");
   return cleanHtml(Bun.markdown.html(readable, { autolinks: true, tagFilter: true }), true);
 }

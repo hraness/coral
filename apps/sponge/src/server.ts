@@ -148,7 +148,7 @@ function shower(store: LinksStore, viewer?: Viewer) {
     bodyHtml: snippetMarkdown(p.body),
     deviceName: deviceName(p.device),
     ...(p.kind === "file" ? fileStatus(store,p.id,p.filesHere) : {}),
-    link: p.kind === "note" ? null : postLink(p.thread, p.title).link,
+    link: p.kind === "note" ? null : postLink(store.posts.shareThread(p.kind, p.url, p.thread, p.name), p.title).link,
     who: authorName(p.by),
     view: p.kind === "file" ? (viewer?.address(p) ?? null) : null,
     filesAt: p.kind === "file" && p.filesHere && viewer ? viewer.root(p.id) : null,

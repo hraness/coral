@@ -627,7 +627,7 @@ export class LinksStore {
 
   private retentionReference(now: Date): Date | undefined {
     if (this.retention.automatic) return now;
-    const lastPrune = Date.parse(this.metaValue("pruned_at") ?? "");
+    const lastPrune = Date.parse(this.metaValue("manual_pruned_at") ?? "");
     return Number.isFinite(lastPrune) ? new Date(lastPrune) : undefined;
   }
 
@@ -1095,7 +1095,10 @@ export class LinksStore {
           .query("DELETE FROM searches WHERE at < ? AND NOT EXISTS (SELECT 1 FROM feedback f WHERE f.search = searches.id)")
           .run(cutoff(now, r.researchDays)).changes;
         const posts = this.posts.prune(now);
-        if (!dryRun) this.setMeta("pruned_at", now.toISOString());
+        if (!dryRun) {
+          this.setMeta("pruned_at", now.toISOString());
+          if (!this.retention.automatic) this.setMeta("manual_pruned_at", now.toISOString());
+        }
         return { searches, posts };
       });
       if (dryRun) this.db.exec("ROLLBACK");

@@ -256,7 +256,7 @@ export function PostsView({ tick, query, first }: { tick: number; query: string;
           </Chip>
         ))}
         <span className="spacer" />
-        <Chip active={archived} onClick={() => setArchived((a) => !a)} title="Posts taken off the list. They leave for good after 30 days.">
+        <Chip active={archived} onClick={() => setArchived((a) => !a)} title="Open or restore archived posts.">
           Archived
         </Chip>
       </div>
