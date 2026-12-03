@@ -91,7 +91,8 @@ function initialize(store: LinksStore) {
       INSERT INTO board_journal(kind,ref) SELECT 'post',id FROM posts ORDER BY rowid;
       INSERT INTO board_journal(kind,ref) SELECT 'link',id FROM sightings WHERE ${eligibleLink} ORDER BY rowid;
       INSERT INTO board_marks SELECT id,key,field,value,stamp,device FROM marks m WHERE field IN ${EDIT_FIELDS} AND
-        (EXISTS(SELECT 1 FROM posts WHERE m.key LIKE 'post:%' AND thread=substr(m.key,6)) OR EXISTS(SELECT 1 FROM sightings s WHERE s.key=m.key AND ${eligibleLink})) ORDER BY stamp;
+        (m.post_link_key IS NOT NULL OR EXISTS(SELECT 1 FROM posts WHERE m.key LIKE 'post:%' AND thread=substr(m.key,6))
+          OR EXISTS(SELECT 1 FROM sightings s WHERE s.key=m.key AND ${eligibleLink})) ORDER BY stamp;
       INSERT INTO board_journal(kind,ref) SELECT 'mark',id FROM board_marks ORDER BY stamp;
     `);
     store.db.query("INSERT INTO board_identity VALUES(?)").run(randomBytes(16).toString("hex"));
@@ -173,6 +174,20 @@ function applyRecord(store: LinksStore, peer: string, r: BoardRecord) {
       r.stamp,
       r.device,
     );
+    if (r.linkKey) {
+      const changed = db.query(`INSERT INTO marks(id,key,field,value,stamp,device,post_link_key) VALUES(?,?,?,?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET post_link_key=excluded.post_link_key
+          WHERE marks.post_link_key IS NULL AND marks.key=excluded.key AND marks.stamp=excluded.stamp`)
+        .run(r.id, r.target, r.field, JSON.stringify(r.value), r.stamp, r.device, r.linkKey).changes;
+      if (changed) {
+        store.clock.observe(r.stamp);
+        // Relay the durable mark even when this device never had the source post.
+        db.query("DELETE FROM board_journal WHERE kind='mark' AND ref=?").run(r.id);
+        db.query("INSERT INTO board_journal(kind,ref) VALUES('mark',?)").run(r.id);
+        store.posts.refreshAddress(r.linkKey);
+      }
+      return;
+    }
     if (r.target.startsWith("post:")) {
       if (!db.query("SELECT 1 FROM posts WHERE thread=? LIMIT 1").get(r.target.slice(5))) return;
     } else if (!db.query("SELECT 1 FROM sightings WHERE key=? AND " + eligibleLink).get(r.target)) return;

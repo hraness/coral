@@ -261,7 +261,11 @@ const MIGRATIONS: Migration[] = [
   {
     version: LINK_SHARE_SCHEMA,
     up(db) {
-      db.exec("ALTER TABLE posts ADD COLUMN link_key TEXT");
+      db.exec(`
+        ALTER TABLE posts ADD COLUMN link_key TEXT;
+        ALTER TABLE marks ADD COLUMN post_link_key TEXT;
+        CREATE INDEX marks_post_link ON marks(post_link_key,stamp) WHERE post_link_key IS NOT NULL;
+      `);
       const add = db.query("UPDATE posts SET link_key=? WHERE id=?");
       for (const { id, url } of db.query("SELECT id,url FROM posts WHERE kind='link'").iterate() as Iterable<{ id: string; url: string }>) {
         add.run(postLinkKey("link", url), id);
@@ -1382,7 +1386,10 @@ export class LinksStore {
       const { rowid: _r, by_json, by_kind: _k, tier: _t, secret, action, ...rest } = r;
       yield JSON.stringify({ t: "sighting", ...rest, by: JSON.parse(by_json), secret: !!secret, action: !!action });
     }
-    for (const r of this.db.query("SELECT * FROM marks ORDER BY stamp").iterate() as Iterable<any>) yield JSON.stringify({ t: "mark", ...r });
+    for (const r of this.db.query("SELECT * FROM marks ORDER BY stamp").iterate() as Iterable<any>) {
+      const { post_link_key, ...mark } = r;
+      yield JSON.stringify({ t: "mark", ...mark, ...(post_link_key ? { post_link_key } : {}) });
+    }
     for (const r of this.db.query("SELECT * FROM sessions ORDER BY id").iterate() as Iterable<any>) yield JSON.stringify({ t: "session", ...r });
     for (const r of this.db.query("SELECT * FROM searches ORDER BY at, id").iterate() as Iterable<any>) yield JSON.stringify({ t: "search", ...r });
     for (const r of this.db.query("SELECT * FROM feedback ORDER BY at, id").iterate() as Iterable<any>) yield JSON.stringify({ t: "feedback", ...r });
@@ -1404,6 +1411,7 @@ export class LinksStore {
     let sightings = 0;
     let marks = 0;
     let posts = 0;
+    const postArchiveKeys = new Set<string>();
     const now = this.now();
     write(this.db, () => {
       const retentionAt = this.retentionReference(now);
@@ -1424,9 +1432,13 @@ export class LinksStore {
             touched.add(s.key);
           }
         } else if (r.t === "mark") {
-          const res = this.db.query("INSERT OR IGNORE INTO marks (id, key, field, value, stamp, device) VALUES (?, ?, ?, ?, ?, ?)").run(r.id, r.key, r.field, r.value, r.stamp, r.device);
+          const key = r.field === "archived" && isPostKey(r.key) &&
+            typeof r.post_link_key === "string" && /^[a-f0-9]{32}$/.test(r.post_link_key) ? r.post_link_key : null;
+          const res = this.db.query("INSERT OR IGNORE INTO marks (id, key, field, value, stamp, device, post_link_key) VALUES (?, ?, ?, ?, ?, ?, ?)")
+            .run(r.id, r.key, r.field, r.value, r.stamp, r.device, key);
           if (res.changes) {
             marks++;
+            if (key) postArchiveKeys.add(key);
             if (isPostKey(r.key)) threads.add(r.key.slice("post:".length));
             else states.add(r.key);
             this.clock.observe(r.stamp);
@@ -1457,6 +1469,7 @@ export class LinksStore {
       for (const key of touched) this.recompute(key);
       for (const key of states) this.recomputeState(key);
       for (const thread of threads) this.posts.recomputeThread(thread);
+      for (const key of postArchiveKeys) this.posts.refreshAddress(key);
     });
     if (this.retention.automatic) this.prune({ now });
     return { sightings, marks, posts };

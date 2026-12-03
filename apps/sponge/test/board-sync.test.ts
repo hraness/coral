@@ -96,6 +96,23 @@ test("a share that arrives after pairing keeps the address's existing archive st
   expect(b.posts.list({ kinds: ["link"] })).toHaveLength(1);
 });
 
+test("a public link stays archived on new peers after its source share is manually pruned", () => {
+  const a = replica(), b = replica(), relay = replica();
+  const at = new Date(Date.now() - 3600_000).toISOString();
+  const first = post(a, { at });
+  const offline = post(b, { at });
+  a.posts.mark(first.thread, "archived", true);
+  a.prune({ now: new Date(Date.now() + 31 * 86400000) });
+  expect(a.posts.view(first.thread)).toBeNull();
+
+  copy(a, relay);
+  const batch = copy(relay, b);
+  expect(batch.records).toContainEqual(expect.objectContaining({ t: "mark", target: "post:" + first.thread, field: "archived" }));
+  expect(b.posts.view(offline.thread)?.archived).toBe(true);
+  copy(b, a);
+  expect(a.posts.view(offline.thread)?.archived).toBe(true);
+});
+
 test("legacy records feed a bounded allowlist; state is passive on a new peer and converges in both directions", () => {
   const a = replica(),
     b = replica();

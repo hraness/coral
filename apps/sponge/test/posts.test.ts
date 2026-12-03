@@ -636,7 +636,14 @@ describe("a store from the build before", () => {
     first.close();
     // The schema before asks had an OH session.
     const raw = new Database(join(dir, "store", "sponge.sqlite"));
-    raw.exec("DROP INDEX post_link_shares; ALTER TABLE posts DROP COLUMN link_key; ALTER TABLE uses DROP COLUMN oh_session; PRAGMA user_version = 4;");
+    raw.exec(`
+      DROP INDEX post_link_shares;
+      DROP INDEX marks_post_link;
+      ALTER TABLE posts DROP COLUMN link_key;
+      ALTER TABLE marks DROP COLUMN post_link_key;
+      ALTER TABLE uses DROP COLUMN oh_session;
+      PRAGMA user_version = 4;
+    `);
     raw.close();
 
     // Opened to read in a sandbox, it is read as it is.
