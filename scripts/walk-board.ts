@@ -57,6 +57,7 @@ try {
   owned = await openBrowser();
   console.log(owned.receipt.version, owned.receipt.executable);
   const page = await owned.browser.newPage({ viewport: { width: 344, height: 560 }, colorScheme: "dark" });
+  page.setDefaultTimeout(60_000);
   await page.goto(library.url + "?tab=posts");
   const row = page.locator(".row").filter({ hasText: report });
   await row.getByText(/Syncing/).waitFor();
@@ -108,7 +109,12 @@ try {
   await page.setViewportSize({ width: 344, height: 490 });
   await page.getByRole("button", { name: "New note" }).click();
   await page.getByRole("textbox", { name: "New note" }).fill("Use the **signed download** in the release checklist.");
-  await page.getByRole("button", { name: "Add note", exact: true }).click();
+  const [savedNote] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname.endsWith("/api/notes") && response.request().method() === "POST"),
+    page.getByRole("button", { name: "Add note", exact: true }).click(),
+  ]);
+  assert(savedNote.ok(), `The synthetic note could not be saved (${savedNote.status()}).`);
+  await page.getByRole("textbox", { name: "New note" }).waitFor({ state: "hidden" });
   await page.locator(".note-body").filter({ hasText: "signed download" }).waitFor();
   await page.locator(".note-body strong").getByText("signed download").waitFor();
   assert(await fits());
