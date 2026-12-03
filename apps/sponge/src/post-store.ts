@@ -19,10 +19,12 @@ import { parse as parseStamp } from "@hraness/coral/hlc";
 import { write } from "@hraness/coral/sqlite";
 import {
   POST_NAME,
+  LINK_SHARE_SCHEMA,
   PostError,
   checkPost,
   credentialIn,
   linkedThread,
+  postLinkKey,
   threadOf,
   type PostFile,
   type PostInput,
@@ -41,6 +43,15 @@ import type { Principal } from "./types.ts";
 /** The key a thread's marks are kept under, beside links' marks. A link's key is an address, so the two never meet. */
 export const postKey = (thread: string) => `post:${thread}`;
 export const isPostKey = (key: string) => key.startsWith("post:");
+
+/** Pick one card per address. A pin keeps its place when the address is shared again. */
+export function representativePostForLink(schema: number): string {
+  if (schema < LINK_SHARE_SCHEMA) return "1";
+  return `(p.link_key IS NULL OR NOT EXISTS (
+    SELECT 1 FROM posts newer JOIN threads other ON other.thread=newer.thread AND other.latest=newer.id
+    WHERE newer.link_key=p.link_key AND (other.pinned,newer.at,newer.id) > (t.pinned,p.at,p.id)
+  ))`;
+}
 
 /** A folder no row claims is removed once it is this old: long enough for any write in progress. */
 const ORPHAN_MS = 36e5;
@@ -92,6 +103,8 @@ export interface Use {
   post?: string;
   shown?: number;
 }
+
+type LinkShare = Pick<PostRow, "id" | "at" | "why" | "by_json" | "device" | "place">;
 
 const DAY = 864e5;
 
@@ -156,13 +169,14 @@ export class PostStore {
         this.db
           .query(
             `INSERT INTO posts (id, thread, kind, at, title, why, url, body, name, scope, place, folder, files, entry, bytes, open,
-               by_kind, by_json, session, oh_session, device, source, files_here)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+               by_kind, by_json, session, oh_session, device, source, files_here, link_key)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             p.id, thread, p.kind, p.at, p.title, p.why ?? null, p.url ?? null, p.body ?? null, p.name ?? null, p.scope, p.place ?? null,
             p.folder ?? null, p.files ? JSON.stringify(p.files) : null, p.entry ?? null, (p.files ?? []).reduce((n, f) => n + f.bytes, 0),
             p.open ? 1 : 0, p.by.kind, JSON.stringify(p.by), p.session ?? null, p.ohSession ?? null, this.store.device.id, source, staged ? 1 : 0,
+            postLinkKey(p.kind, p.url),
           );
         this.recomputeThread(thread);
         // `post --open` asks OH to show it, as `oh-board open` does. A copy from another device
@@ -449,13 +463,20 @@ export class PostStore {
   }
 
   private toView(r: PostRow & { versions: number; thread_first: string; archived: number; pinned: number; custom_title: string | null; opened_at: string | null; session_title: string | null }): PostView {
+    const shares = r.link_key ? (this.db.query("SELECT count(*) AS n FROM posts WHERE link_key=?").get(r.link_key) as { n: number }).n : undefined;
     return {
       thread: r.thread, id: r.id, kind: r.kind, title: r.custom_title || r.title, why: r.why, url: r.kind === "page" && r.device !== this.store.device.id ? null : r.url, body: r.body, name: r.name,
       scope: r.scope, place: r.place, folder: r.folder, files: r.files ? JSON.parse(r.files) : [], entry: r.entry, bytes: r.bytes,
       filesHere: !!r.files_here, open: !!r.open, by: JSON.parse(r.by_json), session: r.session, ohSession: r.oh_session,
-      sessionTitle: r.session_title, device: r.device, at: r.at, firstAt: r.thread_first, versions: r.versions, archived: !!r.archived,
+      sessionTitle: r.session_title, device: r.device, at: r.at, firstAt: r.thread_first, versions: r.versions, shares, archived: !!r.archived,
       pinned: !!r.pinned, openedAt: r.opened_at,
     };
+  }
+
+  linkShares(post: PostView): LinkShare[] {
+    const key = postLinkKey(post.kind, post.url);
+    if (!key || this.store.schema < LINK_SHARE_SCHEMA) return [];
+    return this.db.query("SELECT id,at,why,by_json,device,place FROM posts WHERE link_key=? ORDER BY at DESC,id DESC LIMIT 40").all(key) as LinkShare[];
   }
 
   private static readonly VIEW_COLUMNS = `SELECT p.*, t.versions, t.first_at AS thread_first, t.archived, t.pinned, t.title AS custom_title, t.opened_at, ss.title AS session_title`;
@@ -493,7 +514,7 @@ export class PostStore {
   }
 
   private filter(f: PostFilter): { where: string[]; args: (string | number | null)[] } {
-    const where: string[] = [];
+    const where = [representativePostForLink(this.store.schema)];
     const args: (string | number | null)[] = [];
     if (f.scope !== undefined) {
       if (f.scope === null) where.push("t.scope IS NULL");

@@ -13,6 +13,7 @@ import { COMING_UP_SQL, FOR_YOU, FROM_YOU_SQL, forYou } from "../src/foryou.ts";
 import { composeBrief, formatBrief } from "../src/post-commands.ts";
 import { checkPost, type PostInput } from "../src/posts.ts";
 import { linksApi } from "../src/server.ts";
+import { snippetMarkdown } from "@hraness/coral/markdown";
 import { LinksStore } from "../src/store.ts";
 import type { Principal, Relation } from "../src/types.ts";
 import { canonicalize } from "../src/url.ts";
@@ -44,9 +45,10 @@ function storeAt(): { store: LinksStore; to(ms: number): void } {
 /** A post as `oh-sponge post` makes one, from a session in OH. */
 function post(store: LinksStore, over: Partial<PostInput> & { ago?: number } = {}): string {
   const { ago: before = HOUR, ...rest } = over;
+  const id = randomBytes(8).toString("hex");
   const input = checkPost({
-    id: randomBytes(8).toString("hex"), at: ago(before), by: CLAUDE, session: "session-a", ohSession: "oh-1", kind: "link",
-    title: "Coverage by package", url: "https://example.com/coverage", scope: SCOPE, place: "acme/widgets", ...rest,
+    id, at: ago(before), by: CLAUDE, session: "session-a", ohSession: "oh-1", kind: "link",
+    title: "Coverage by package", url: `https://example.com/coverage/${id}`, scope: SCOPE, place: "acme/widgets", ...rest,
   });
   return store.posts.add(input, "cli").thread;
 }
@@ -63,7 +65,44 @@ function seen(url: string, o: { ago: number; relation?: Relation; by?: Principal
 const keyOf = (url: string) => canonicalize(url)!.key;
 const titles = (items: { title: string }[]) => items.map((i) => i.title);
 
+test("Board excerpts format links without loading images or retaining unsafe destinations", () => {
+  const html = snippetMarkdown("**Result** [report](https://example.org/report) ![chart](https://example.org/chart.png) [bad](javascript:alert(1))");
+  expect(html).toContain("<strong>Result</strong>");
+  expect(html).toContain('href="https://example.org/report"');
+  expect(html).toContain("chart");
+  expect(html).not.toContain("<img");
+  expect(html).not.toContain('href="javascript:');
+});
+
 describe("Posted to you", () => {
+  test("one card keeps the history of repeated shares and leaves older post links usable", () => {
+    const { store } = storeAt();
+    try {
+      const url = "https://sqlite.org/docs/";
+      const original = post(store, { title: "First share", why: "From the first session", url, ago: DAY });
+      const latest = post(store, { title: "Latest share", why: "From the follow-up", url: "http://www.sqlite.org/docs?utm_source=chat#intro", ago: HOUR });
+      store.importLines([seen(url, { ago: 2 * HOUR })]);
+
+      const cards = store.posts.list({ kinds: ["link"] });
+      expect(cards.map((p) => [p.thread, p.shares])).toEqual([[latest, 2]]);
+      expect(store.posts.count({ kinds: ["link"] })).toBe(1);
+      expect(store.posts.view(original)?.title).toBe("First share");
+      expect(store.posts.linkShares(cards[0]!).map((s) => s.why)).toEqual(["From the follow-up", "From the first session"]);
+      const home = forYou(store, { now: NOW });
+      expect(home.posted.items.map((p) => p.thread)).toEqual([latest]);
+      expect(home.new).toBe(1);
+      expect(home.fromYou.items).toEqual([]);
+
+      store.posts.mark(original, "pinned", true);
+      expect(store.posts.list({ kinds: ["link"] }).map((p) => p.thread)).toEqual([original]);
+      store.posts.mark(original, "pinned", false);
+
+      store.posts.mark(latest, "archived", true);
+      expect(store.posts.list({ kinds: ["link"] })).toEqual([]);
+      expect(store.posts.list({ kinds: ["link"], archived: true }).map((p) => p.thread)).toEqual([latest]);
+    } finally { store.close(); }
+  });
+
   test("posts from the last 14 days, newest first, without notes or archived ones", () => {
     const { store } = storeAt();
     try {
@@ -257,11 +296,11 @@ describe("each query reads only its indexes", () => {
   const OPENED_READ = "SEARCH f USING COVERING INDEX feedback_opened (by_kind=?)";
 
   test("From you reads the people index, and opened links their own", () => {
-    expect(plan(FROM_YOU_SQL, ago(30 * DAY), 20).reads).toEqual(["SEARCH sightings USING COVERING INDEX sightings_people (at>?)", OPENED_READ]);
+    expect(plan(FROM_YOU_SQL, ago(30 * DAY), "[]", 20).reads).toEqual(["SEARCH sightings USING COVERING INDEX sightings_people (at>?)", OPENED_READ]);
   });
 
   test("Keeps coming up reads the agents' sends, the people index and opened links", () => {
-    expect(plan(COMING_UP_SQL, ago(30 * DAY), ago(14 * DAY), 3, 20).reads.sort()).toEqual(
+    expect(plan(COMING_UP_SQL, ago(30 * DAY), ago(14 * DAY), 3, "[]", 20).reads.sort()).toEqual(
       [
         "SEARCH sightings USING COVERING INDEX sightings_agent_sends (at>?)",
         "SEARCH sightings USING COVERING INDEX sightings_people (at>?)",
@@ -378,7 +417,7 @@ describe("the page's calls", () => {
         { scope: "github.com/acme/gadgets", place: "acme/gadgets" },
       ]);
       expect(listed.data.current).toBe(SCOPE);
-      expect(listed.data.keep).toEqual({ notes: 90, deleted: 30 });
+      expect(listed.data.keep).toEqual({});
 
       const added = await call("POST", "/api/notes", { text: "Ask before moving coral's pin.\nIt ships inside Oh.app.", scope: SCOPE });
       expect(added.status).toBe(200);

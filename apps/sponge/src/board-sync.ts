@@ -16,7 +16,7 @@ import {
   type JournalEntry,
 } from "./board-records.ts";
 import type { LinksStore } from "./store.ts";
-import { POST_ID, THREAD_ID } from "./posts.ts";
+import { POST_ID, THREAD_ID, postLinkKey } from "./posts.ts";
 import { scrubText } from "./scrub.ts";
 import { canonicalize } from "./url.ts";
 
@@ -192,8 +192,8 @@ function applyRecord(store: LinksStore, peer: string, r: BoardRecord) {
   const inserted = db
     .query(
       `INSERT OR IGNORE INTO posts
-    (id,thread,kind,at,title,why,url,body,name,scope,place,files,entry,bytes,by_kind,by_json,device,open,source,files_here)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,'import',0)`,
+    (id,thread,kind,at,title,why,url,body,name,scope,place,files,entry,bytes,by_kind,by_json,device,link_key,open,source,files_here)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,'import',0)`,
     )
     .run(
       r.id,
@@ -213,6 +213,7 @@ function applyRecord(store: LinksStore, peer: string, r: BoardRecord) {
       r.by.kind,
       JSON.stringify(r.by),
       r.device,
+      postLinkKey(r.kind, r.url),
     );
   if (inserted.changes) {
     restoreMarks(store, "post:" + r.thread);
