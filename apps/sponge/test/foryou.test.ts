@@ -4,6 +4,7 @@
  * Every store, address and session here is made up.
  */
 import { afterAll, describe, expect, test } from "bun:test";
+import { stampAt } from "@hraness/coral/hlc";
 import { randomBytes } from "node:crypto";
 import { realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -91,7 +92,9 @@ describe("Posted to you", () => {
       expect(store.posts.shareThread("link", url, latest)).toBe(original);
       expect(store.posts.list({ scope: SCOPE }).map((p) => p.thread)).toEqual([original]);
       expect(store.posts.list({ words: ["first session"] }).map((p) => p.thread)).toEqual([original]);
-      expect(forYou(store, { now: NOW, ohSession: "oh-1" }).posted.items.map((p) => p.thread)).toEqual([original]);
+      const selected = forYou(store, { now: NOW, ohSession: "oh-1" });
+      expect(selected.posted.items.map((p) => p.thread)).toEqual([original]);
+      expect(selected.newest).toBe(ago(HOUR));
       expect(store.posts.linkShares(cards[0]!).map((s) => s.why)).toEqual(["From the follow-up", "From the first session"]);
       const home = forYou(store, { now: NOW });
       expect(home.posted.items.map((p) => p.thread)).toEqual([latest]);
@@ -110,6 +113,43 @@ describe("Posted to you", () => {
       expect(store.posts.list({ kinds: ["link"], archived: true }).map((p) => p.thread)).toEqual([latest]);
       store.prune({ now: new Date(NOW.getTime() + 31 * DAY) });
       expect(store.posts.list({ kinds: ["link"] })).toEqual([]);
+    } finally { store.close(); }
+  });
+
+  test("uses an active permalink after archive and opens the new share's own address", () => {
+    const { store, to } = storeAt();
+    try {
+      const url = "https://example.com/checklist";
+      const first = post(store, { url: url + "#first" });
+      store.posts.mark(first, "archived", true, { id: first + "-archive", stamp: stampAt(NOW.getTime(), store.device.id) });
+      to(2 * HOUR);
+      const next = post(store, { url: url + "#next", ago: -HOUR, open: true });
+      const explicit = post(store, { url: url + "#explicit", ago: -90 * 60_000, open: true });
+      expect(store.posts.shareThread("link", url, explicit)).toBe(next);
+      expect(store.posts.view(next)?.archived).toBe(false);
+      expect(store.posts.view(explicit)?.url).toBe(url + "#explicit");
+      expect(store.db.query("SELECT post FROM uses WHERE what='open' ORDER BY at").all()).toEqual([
+        { post: next }, { post: explicit },
+      ]);
+    } finally { store.close(); }
+  });
+
+  test("read state and another share's custom title stay with the original URL", () => {
+    const { store, to } = storeAt();
+    try {
+      const url = "https://example.com/first";
+      const first = post(store, { url });
+      const named = post(store, { name: "release", url, ago: 30 * 60_000 });
+      store.posts.mark(first, "title", "A local title");
+      expect(store.posts.mark(named, "opened", NOW.toISOString())).toBe(true);
+      expect(forYou(store, { now: NOW }).new).toBe(0);
+      to(5 * 60_000);
+      const updated = post(store, { name: "release", title: "Second release", url: "https://example.com/second", ago: -60_000 });
+      expect(updated).toBe(named);
+      expect(store.posts.view(named)).toMatchObject({ title: "Second release", openedAt: null });
+      expect(forYou(store, { now: store.now() }).new).toBe(1);
+      expect(store.posts.mark(named, "opened", store.now().toISOString())).toBe(true);
+      expect(forYou(store, { now: store.now() }).new).toBe(0);
     } finally { store.close(); }
   });
 

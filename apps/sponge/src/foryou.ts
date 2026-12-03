@@ -79,12 +79,12 @@ export interface ForYou {
  * not archived, not opened since their latest version, and newer than the person's last look at
  * For you. A post the person made is never new to them.
  */
-export function unseenPosts(store: LinksStore, now: Date): { thread: string; title: string; ohSession: string | null; linkKey: string | null }[] {
+export function unseenPosts(store: LinksStore, now: Date): { thread: string; title: string; ohSession: string | null; linkKey: string | null; at: string }[] {
   const since = new Date(now.getTime() - FOR_YOU.postDays * DAY_MS).toISOString();
   const seen = store.forYouSeen();
   return store.db
     .query(
-      `SELECT t.thread, coalesce(nullif(t.title, ''), p.title) AS title, p.oh_session AS ohSession,
+      `SELECT t.thread, coalesce(nullif(t.title, ''), p.title) AS title, p.oh_session AS ohSession, t.last_at AS at,
           ${store.schema >= LINK_SHARE_SCHEMA ? "p.link_key" : "NULL"} AS linkKey
          FROM threads t JOIN posts p ON p.id = t.latest
         WHERE t.kind != 'note' AND t.archived = 0 AND t.last_at > ?
@@ -150,7 +150,7 @@ export function forYou(store: LinksStore, options: { now: Date; ohSession?: stri
 
   // Posted to you.
   const since = ago(FOR_YOU.postDays);
-  const unseen = new Set(unseenPosts(store, now).map((r) => r.linkKey ?? r.thread));
+  const unseen = new Map(unseenPosts(store, now).map((r) => [r.linkKey ?? r.thread, r.at]));
   const base = { kinds: FOR_PERSON, since };
   const first = options.ohSession ? store.posts.list({ ...base, ohSession: options.ohSession, limit: FOR_YOU.posts }) : [];
   const card = (p: PostView) => postLinkKey(p.kind, p.url) ?? p.thread;
@@ -185,7 +185,10 @@ export function forYou(store: LinksStore, options: { now: Date; ohSession?: stri
     comingUp: { items: comingUp.map((row): ForYouLink => ({ ...plain(row), sessions: row.sessions })), more: (comingUp[0]?.total ?? 0) - comingUp.length },
     new: unseen.size,
     seen: store.forYouSeen(),
-    newest: posts.reduce<string | null>((n, p) => (n === null || p.at > n ? p.at : n), null),
+    newest: posts.reduce<string | null>((newest, p) => {
+      const at = unseen.get(card(p)) ?? p.at;
+      return newest === null || at > newest ? at : newest;
+    }, null),
   };
 }
 

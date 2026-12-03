@@ -266,7 +266,14 @@ const MIGRATIONS: Migration[] = [
       for (const { id, url } of db.query("SELECT id,url FROM posts WHERE kind='link'").iterate() as Iterable<{ id: string; url: string }>) {
         add.run(postLinkKey("link", url), id);
       }
-      db.exec("CREATE INDEX post_link_shares ON posts(link_key,at DESC,id DESC) WHERE link_key IS NOT NULL");
+      db.exec(`
+        CREATE INDEX post_link_shares ON posts(link_key,at DESC,id DESC) WHERE link_key IS NOT NULL;
+        -- Rebuild the post projection with address-scoped marks without reindexing the reading list.
+        INSERT OR IGNORE INTO meta(name,value)
+          SELECT 'derive', json_object('rules',value,'phase','threads','after','') FROM meta WHERE name='rules';
+        UPDATE meta SET value=json_set(value,'$.after','')
+          WHERE name='derive' AND json_valid(value) AND json_extract(value,'$.phase')='threads';
+      `);
     },
   },
 ];
@@ -923,7 +930,7 @@ export class LinksStore {
       } else then = next("state", keys[taken - 1]!.key);
     } else {
       const threads = this.db.query("SELECT DISTINCT thread FROM posts WHERE thread > ? ORDER BY thread LIMIT ?").all(String(p.after), UPKEEP_STEP.threads) as { thread: string }[];
-      const { taken, done } = takeFor(threads, UPKEEP_STEP.threads, this.stepMs, ({ thread }) => this.posts.recomputeThread(thread));
+      const { taken, done } = takeFor(threads, UPKEEP_STEP.threads, this.stepMs, ({ thread }) => this.posts.recomputeThread(thread, false));
       if (done) {
         this.db.exec("DELETE FROM threads WHERE NOT EXISTS (SELECT 1 FROM posts p WHERE p.thread = threads.thread)");
         then = null;

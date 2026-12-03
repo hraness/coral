@@ -77,6 +77,25 @@ function nextPart(a: LinksStore, b: LinksStore) {
   return { request, chunk, apply: () => op(b, "put", { peer, chunk }) };
 }
 
+test("a share that arrives after pairing keeps the address's existing archive state", () => {
+  const a = replica(), b = replica();
+  const at = new Date(Date.now() - 3600_000).toISOString();
+  const first = post(a, { at });
+  const offline = post(b, { at });
+  a.posts.mark(first.thread, "archived", true);
+  copy(a, b);
+  copy(b, a);
+  for (const peer of [a, b]) {
+    expect(peer.posts.list({ kinds: ["link"] })).toEqual([]);
+    expect(peer.posts.view(first.thread)?.archived).toBe(true);
+    expect(peer.posts.view(offline.thread)?.archived).toBe(true);
+  }
+  b.posts.mark(offline.thread, "archived", false);
+  copy(b, a);
+  expect(a.posts.list({ kinds: ["link"] })).toHaveLength(1);
+  expect(b.posts.list({ kinds: ["link"] })).toHaveLength(1);
+});
+
 test("legacy records feed a bounded allowlist; state is passive on a new peer and converges in both directions", () => {
   const a = replica(),
     b = replica();
