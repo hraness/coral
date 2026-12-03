@@ -1434,14 +1434,12 @@ export class LinksStore {
         } else if (r.t === "mark") {
           const key = r.field === "archived" && isPostKey(r.key) &&
             typeof r.post_link_key === "string" && /^[a-f0-9]{32}$/.test(r.post_link_key) ? r.post_link_key : null;
-          const res = this.db.query("INSERT OR IGNORE INTO marks (id, key, field, value, stamp, device, post_link_key) VALUES (?, ?, ?, ?, ?, ?, ?)")
-            .run(r.id, r.key, r.field, r.value, r.stamp, r.device, key);
-          if (res.changes) {
+          const changed = key ? this.posts.importArchive(r, key) :
+            this.db.query("INSERT OR IGNORE INTO marks (id, key, field, value, stamp, device) VALUES (?, ?, ?, ?, ?, ?)")
+              .run(r.id, r.key, r.field, r.value, r.stamp, r.device).changes > 0;
+          if (changed) {
             marks++;
-            if (key) {
-              postArchiveKeys.add(key);
-              this.posts.offerArchive(r.id);
-            }
+            if (key) postArchiveKeys.add(key);
             if (isPostKey(r.key)) threads.add(r.key.slice("post:".length));
             else states.add(r.key);
             this.clock.observe(r.stamp);

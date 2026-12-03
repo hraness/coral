@@ -175,15 +175,8 @@ function applyRecord(store: LinksStore, peer: string, r: BoardRecord) {
       r.device,
     );
     if (r.linkKey) {
-      const changed = db.query(`INSERT INTO marks(id,key,field,value,stamp,device,post_link_key) VALUES(?,?,?,?,?,?,?)
-        ON CONFLICT(id) DO UPDATE SET post_link_key=excluded.post_link_key
-          WHERE marks.post_link_key IS NULL AND marks.key=excluded.key AND marks.stamp=excluded.stamp`)
-        .run(r.id, r.target, r.field, JSON.stringify(r.value), r.stamp, r.device, r.linkKey).changes;
-      if (changed) {
-        store.clock.observe(r.stamp);
-        store.posts.offerArchive(r.id);
+      if (store.posts.importArchive({ ...r, key: r.target, value: JSON.stringify(r.value) }, r.linkKey))
         store.posts.refreshAddress(r.linkKey);
-      }
       return;
     }
     if (r.target.startsWith("post:")) {

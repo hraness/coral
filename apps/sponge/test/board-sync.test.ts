@@ -114,7 +114,13 @@ test("a public link stays archived on new peers after its source share is manual
 
   const restored = replica();
   op(restored, "cursor", { peer: a.device.id });
-  restored.importLines(a.exportLines());
+  const backup = [...a.exportLines()];
+  const legacy = backup.map((line) => {
+    const { post_link_key, ...previous } = JSON.parse(line);
+    return JSON.stringify(previous);
+  });
+  restored.importLines(legacy);
+  restored.importLines(backup);
   const restoredBatch = copy(restored, replica());
   expect(restoredBatch.records).toContainEqual(expect.objectContaining({ t: "mark", target: "post:" + first.thread, field: "archived" }));
 });

@@ -299,9 +299,7 @@ export class PostStore {
       const stamp = made?.stamp ?? this.store.clock.tick();
       if (made) this.store.clock.observe(made.stamp);
       // Keep a public address with an archive mark so pruning its source cannot undo the archive.
-      const version = field === "archived" ? this.db.query("SELECT kind,url FROM posts WHERE thread=? AND at<=? ORDER BY at DESC,id DESC LIMIT 1")
-        .get(thread, new Date(parseStamp(stamp)?.ms ?? 0).toISOString()) as Pick<PostRow, "kind" | "url"> | null : null;
-      const address = version?.kind === "link" ? postLinkKey("link", sharedUrl(version.url)) : null;
+      const address = field === "archived" ? this.publicAddressAt(thread, stamp) : null;
       const result = this.db.query("INSERT OR IGNORE INTO marks (id, key, field, value, stamp, device, post_link_key) VALUES (?, ?, ?, ?, ?, ?, ?)")
         .run(made?.id ?? stamp, postKey(thread), field, JSON.stringify(clean), stamp, this.store.device.id, address);
       if (result.changes) this.recomputeThread(thread);
@@ -378,8 +376,29 @@ export class PostStore {
     }
   }
 
+  private publicAddressAt(thread: string, stamp: string): string | null {
+    const time = parseStamp(stamp)?.ms;
+    if (time === undefined) return null;
+    const version = this.db.query("SELECT kind,url FROM posts WHERE thread=? AND at<=? ORDER BY at DESC,id DESC LIMIT 1")
+      .get(thread, new Date(time).toISOString()) as Pick<PostRow, "kind" | "url"> | null;
+    return version?.kind === "link" ? postLinkKey("link", sharedUrl(version.url)) : null;
+  }
+
+  /** Store a durable archive from a backup or a paired device. An older copy may lack its address. */
+  importArchive(mark: { id: string; key: string; value: string; stamp: string; device: string }, address: string): boolean {
+    const result = this.db.query(`INSERT INTO marks(id,key,field,value,stamp,device,post_link_key) VALUES(?,?,'archived',?,?,?,?)
+      ON CONFLICT(id) DO UPDATE SET post_link_key=excluded.post_link_key
+        WHERE marks.post_link_key IS NULL AND marks.field='archived' AND marks.key=excluded.key
+          AND marks.stamp=excluded.stamp AND marks.value=excluded.value AND marks.device=excluded.device`)
+      .run(mark.id, mark.key, mark.value, mark.stamp, mark.device, address);
+    if (!result.changes) return false;
+    this.store.clock.observe(mark.stamp);
+    this.offerArchive(mark.id);
+    return true;
+  }
+
   /** Relay an archive even when the device no longer has its original post. */
-  offerArchive(id: string): void {
+  private offerArchive(id: string): void {
     if (!this.db.query("SELECT 1 FROM sqlite_master WHERE name='board_journal'").get()) return;
     this.db.query(`INSERT OR IGNORE INTO board_marks(id,key,field,value,stamp,device)
       SELECT id,key,field,value,stamp,device FROM marks WHERE id=? AND post_link_key IS NOT NULL`).run(id);
@@ -425,6 +444,15 @@ export class PostStore {
       .all(cutoff(now, r.archivedDays), cutoff(now, r.notesDays)) as { thread: string }[];
     const affected = new Set<string>();
     for (const { thread } of leaving) {
+      const legacy = this.db.query("SELECT id,stamp FROM marks WHERE key=? AND field='archived' AND post_link_key IS NULL")
+        .all(postKey(thread)) as { id: string; stamp: string }[];
+      for (const mark of legacy) {
+        const address = this.publicAddressAt(thread, mark.stamp);
+        if (address) {
+          this.db.query("UPDATE marks SET post_link_key=? WHERE id=?").run(address, mark.id);
+          this.offerArchive(mark.id);
+        }
+      }
       for (const p of this.db.query("SELECT id, bytes, files_here, link_key FROM posts WHERE thread = ?").all(thread) as
         Pick<PostRow, "id" | "bytes" | "files_here" | "link_key">[]) {
         if (p.link_key) affected.add(p.link_key);
