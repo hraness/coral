@@ -71,9 +71,9 @@ export function postLinkText({ link, markdown }: ReturnType<typeof postLink>, te
   return terminal && linkedThread(link) ? `\x1b]8;;${link}\x1b\\${markdown}\x1b]8;;\x1b\\` : markdown;
 }
 
-/** The thread a post belongs to: its own id, or for a named post one id per repository and name. */
-export function threadOf(id: string, name: string | undefined, scope: string | null | undefined): string {
-  if (!name) return id;
+/** Named posts follow their name in the repository. Unnamed link posts follow their canonical address. */
+export function threadOf(id: string, name: string | undefined, scope: string | null | undefined, linkKey?: string | null): string {
+  if (!name) return linkKey ? `n${linkKey.slice(0, 15)}` : id;
   return `n${createHash("sha256").update(`${scope ?? ""}\n${name}`).digest("hex").slice(0, 15)}`;
 }
 
